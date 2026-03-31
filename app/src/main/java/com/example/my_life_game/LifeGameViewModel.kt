@@ -1,0 +1,653 @@
+﻿package com.example.my_life_game
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.my_life_game.data.DayTaskEntity
+import com.example.my_life_game.data.DebtEntity
+import com.example.my_life_game.data.CategoryEntity
+import com.example.my_life_game.data.ExpenseRowEntity
+import com.example.my_life_game.data.ExpenseSectionEntity
+import com.example.my_life_game.data.GoalEntity
+import com.example.my_life_game.data.IdentityRowEntity
+import com.example.my_life_game.data.IncomeRowEntity
+import com.example.my_life_game.data.LifeGameDatabase
+import com.example.my_life_game.data.MainRowEntity
+import com.example.my_life_game.data.MonthlyPaymentEntity
+import com.example.my_life_game.data.MonthEntity
+import com.example.my_life_game.data.PlannerRowEntity
+import com.example.my_life_game.data.ProjectEntity
+import com.example.my_life_game.data.ProjectTransactionEntity
+import com.example.my_life_game.data.QuestionEntity
+import com.example.my_life_game.data.SavingsByCategoryEntity
+import com.example.my_life_game.data.TraitEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.TextStyle
+import java.util.Locale
+
+data class UiState(
+    val months: List<MonthEntity> = emptyList(),
+    val currentMonthId: String = "",
+    val mainRows: List<MainRowEntity> = emptyList(),
+    val incomes: List<IncomeRowEntity> = emptyList(),
+    val expenses: List<ExpenseRowEntity> = emptyList(),
+    val categories: List<CategoryEntity> = emptyList(),
+    val expenseSections: List<ExpenseSectionEntity> = emptyList(),
+    val debts: List<DebtEntity> = emptyList(),
+    val planner: List<PlannerRowEntity> = emptyList(),
+    val tasks: List<DayTaskEntity> = emptyList(),
+    val goals: List<GoalEntity> = emptyList(),
+    val questions: List<QuestionEntity> = emptyList(),
+    val identityRows: List<IdentityRowEntity> = emptyList(),
+    val traits: List<TraitEntity> = emptyList(),
+    val monthlyPayments: List<MonthlyPaymentEntity> = emptyList(),
+    val projects: List<ProjectEntity> = emptyList(),
+    val projectTransactions: List<ProjectTransactionEntity> = emptyList(),
+    val totalSavings: Double = 0.0,
+    val savingsByCategory: List<SavingsByCategoryEntity> = emptyList(),
+    val message: String = ""
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class LifeGameViewModel(application: Application) : AndroidViewModel(application) {
+    private val dao = LifeGameDatabase.get(application).dao()
+    private val selectedMonth = MutableStateFlow("")
+    private val message = MutableStateFlow("")
+
+    companion object {
+        const val CATEGORY_INCOME = "INCOME"
+        const val CATEGORY_EXPENSE = "EXPENSE"
+        const val CATEGORY_BOTH = "BOTH"
+        const val CATEGORY_DEBT = "DEBT"
+        const val CATEGORY_CREDIT = "CREDIT"
+        const val CATEGORY_SAVINGS = "SAVINGS"
+        const val PROJECT_TX_INCOME = "INCOME"
+        const val PROJECT_TX_EXPENSE = "EXPENSE"
+    }
+
+    private val monthFlow = combine(dao.observeMonths(), selectedMonth) { months, selected ->
+        val monthId = resolveDefaultMonthId(months, selected)
+        months to monthId
+    }
+
+    private val monthScopedFlow = monthFlow.flatMapLatest { (months, monthId) ->
+        val baseMonthFlow = combine(
+            dao.observeMainRows(monthId),
+            dao.observeIncomeRows(monthId),
+            dao.observeExpenseRows(monthId),
+            dao.observeCategories(),
+            dao.observeExpenseSections()
+        ) { mainRows, incomes, expenses, categories, sections ->
+            MonthScopedBase(mainRows, incomes, expenses, categories, sections)
+        }
+        combine(
+            baseMonthFlow,
+            dao.observeTotalSavedUpToMonth(monthId),
+            dao.observeSavingsByCategoryUpToMonth(monthId)
+        ) { base, totalSavings, savingsByCategory ->
+            val mainRows = base.mainRows
+            val incomes = base.incomes
+            val expenses = base.expenses
+            val categories = base.categories
+            val sections = base.sections
+            val incomeFact = incomes.filterNot { it.skipInIncome }.sumOf { it.amount }
+            val expenseFact = expenses.sumOf { it.amount }
+            val carry = months.firstOrNull { it.id == monthId }?.carryFromPrev ?: 0.0
+            val cashOnHand = carry + incomeFact - expenseFact
+            val saved = expenses.filter { it.bucket == "В накопления" }.sumOf { it.amount }
+            val debtLeft = daoDebtSum(months, monthId, incomes, expenses)
+
+            val autoMainRows = mainRows.map { row ->
+                when (row.sortOrder) {
+                    1 -> row.copy(factValue = incomeFact)
+                    2 -> row.copy(factValue = expenseFact)
+                    3 -> row.copy(factValue = cashOnHand)
+                    4 -> row.copy(factValue = saved)
+                    5 -> row.copy(factValue = debtLeft)
+                    else -> row
+                }
+            }
+            MonthScopedBlock(months, monthId, autoMainRows, incomes, expenses, categories, sections, totalSavings, savingsByCategory)
+        }
+    }
+
+    private val globalABase = combine(
+        dao.observeDebts(),
+        dao.observePlannerRows(),
+        dao.observeTasks(),
+        dao.observeGoals(),
+        dao.observeQuestions()
+    ) { debts, planner, tasks, goals, questions ->
+        GlobalBaseA(debts, planner, tasks, goals, questions)
+    }
+
+    private val globalA = combine(globalABase, dao.observeMonthlyPayments()) { base, monthlyPayments ->
+        GlobalBlockA(base.debts, base.planner, base.tasks, base.goals, base.questions, monthlyPayments)
+    }
+
+    private val globalB = combine(dao.observeIdentityRows(), dao.observeTraits()) { identityRows, traits ->
+        GlobalBlockB(identityRows, traits)
+    }
+
+    private val projectFlow = combine(dao.observeProjects(), dao.observeProjectTransactions()) { projects, projectTransactions ->
+        ProjectBlock(projects, projectTransactions)
+    }
+
+    val uiState: StateFlow<UiState> = combine(monthScopedFlow, globalA, globalB, projectFlow, message) { m, a, b, p, msg ->
+        if (selectedMonth.value.isEmpty() && m.months.isNotEmpty()) {
+            selectedMonth.value = resolveDefaultMonthId(m.months, selectedMonth.value)
+        }
+        UiState(
+            months = m.months,
+            currentMonthId = m.monthId,
+            mainRows = m.mainRows,
+            incomes = m.incomes,
+            expenses = m.expenses,
+            categories = m.categories,
+            expenseSections = m.sections,
+            debts = a.debts,
+            planner = a.planner,
+            tasks = a.tasks,
+            goals = a.goals,
+            questions = a.questions,
+            monthlyPayments = a.monthlyPayments,
+            projects = p.projects,
+            projectTransactions = p.projectTransactions,
+            identityRows = b.identityRows,
+            traits = b.traits,
+            totalSavings = m.totalSavings,
+            savingsByCategory = m.savingsByCategory,
+            message = msg
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
+
+    init {
+        launchIO {
+            seedIfNeeded()
+            syncCategoriesFromRows()
+        }
+    }
+
+    fun selectMonth(monthId: String) { selectedMonth.value = monthId }
+
+    fun saveMainRow(row: MainRowEntity) = launchIO {
+        if (!ensureMonthEditable(row.monthId)) return@launchIO
+        if (isProtectedMainRow(row)) {
+            message.value = "Эту строку можно менять только через Финансы"
+            return@launchIO
+        }
+        dao.upsertMainRow(row)
+    }
+
+    fun deleteMainRow(id: Long) = launchIO {
+        val row = uiState.value.mainRows.firstOrNull { it.id == id } ?: return@launchIO
+        if (!ensureMonthEditable(row.monthId)) return@launchIO
+        if (isProtectedMainRow(row)) {
+            message.value = "Эту основную строку нельзя удалить"
+            return@launchIO
+        }
+        dao.deleteMainRow(id)
+    }
+
+    fun saveIncome(row: IncomeRowEntity) = launchIO {
+        if (!ensureMonthEditable(row.monthId)) return@launchIO
+        val category = row.name.trim()
+        if (category.isBlank()) return@launchIO
+        ensureCategoryForIncome(category)
+        dao.upsertIncomeRow(row.copy(name = category))
+    }
+    fun deleteIncome(id: Long) = launchIO {
+        if (!ensureMonthEditable(uiState.value.currentMonthId)) return@launchIO
+        dao.deleteIncome(id)
+    }
+    fun saveExpense(row: ExpenseRowEntity) = launchIO {
+        if (!ensureMonthEditable(row.monthId)) return@launchIO
+        val category = row.category.trim()
+        if (category.isBlank()) return@launchIO
+        ensureCategoryForExpense(category)
+        dao.upsertExpenseRow(row.copy(category = category))
+    }
+    fun deleteExpense(id: Long) = launchIO {
+        if (!ensureMonthEditable(uiState.value.currentMonthId)) return@launchIO
+        dao.deleteExpense(id)
+    }
+    fun saveDebt(row: DebtEntity) = launchIO { dao.upsertDebt(row) }
+    fun deleteDebt(id: Long) = launchIO { dao.deleteDebt(id) }
+    fun deleteSavingsByCategory(category: String) = launchIO { dao.deleteSavingsByCategory(category.trim()) }
+    fun savePlanner(row: PlannerRowEntity) = launchIO { dao.upsertPlannerRow(row) }
+    fun deletePlannerRow(id: Long) = launchIO { dao.deletePlannerRow(id) }
+    fun saveTask(row: DayTaskEntity) = launchIO { dao.upsertTask(row) }
+    fun saveGoal(row: GoalEntity) = launchIO { dao.upsertGoal(row) }
+    fun saveQuestion(row: QuestionEntity) = launchIO { dao.upsertQuestion(row) }
+    fun saveIdentity(row: IdentityRowEntity) = launchIO { dao.upsertIdentityRow(row) }
+    fun saveTrait(row: TraitEntity) = launchIO { dao.upsertTrait(row) }
+
+    fun addExpenseSection(name: String) = launchIO {
+        if (name.isNotBlank()) dao.upsertExpenseSection(ExpenseSectionEntity(name.trim()))
+    }
+
+    fun deleteExpenseSection(name: String) = launchIO { dao.deleteExpenseSection(name) }
+
+    fun addCategory(
+        name: String,
+        type: String,
+        creditPrincipal: Double = 0.0,
+        creditRateAnnual: Double = 0.0,
+        creditMonthlyPayment: Double = 0.0,
+        creditTermMonths: Int = 0
+    ) = launchIO {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return@launchIO
+        dao.upsertCategory(CategoryEntity(trimmed, type))
+        val debtTypes = setOf(CATEGORY_DEBT, CATEGORY_CREDIT)
+        if (type in debtTypes && uiState.value.debts.none { it.name.equals(trimmed, ignoreCase = true) }) {
+            val isCredit = type == CATEGORY_CREDIT
+            val principal = if (isCredit) creditPrincipal.coerceAtLeast(0.0) else 0.0
+            dao.upsertDebt(
+                DebtEntity(
+                    name = trimmed,
+                    amount = principal,
+                    isCredit = isCredit,
+                    creditPrincipal = principal,
+                    creditRateAnnual = if (isCredit) creditRateAnnual.coerceAtLeast(0.0) else 0.0,
+                    creditMonthlyPayment = if (isCredit) creditMonthlyPayment.coerceAtLeast(0.0) else 0.0,
+                    creditTermMonths = if (isCredit) creditTermMonths.coerceAtLeast(0) else 0
+                )
+            )
+        }
+    }
+
+    fun renameCategory(oldName: String, newName: String, type: String) = launchIO {
+        val oldTrimmed = oldName.trim()
+        val newTrimmed = newName.trim()
+        if (oldTrimmed.isBlank() || newTrimmed.isBlank()) return@launchIO
+        if (oldTrimmed == newTrimmed && uiState.value.categories.firstOrNull { it.name == oldTrimmed }?.type == type) return@launchIO
+
+        dao.renameIncomeCategory(oldTrimmed, newTrimmed)
+        dao.renameExpenseCategory(oldTrimmed, newTrimmed)
+        dao.deleteCategory(oldTrimmed)
+        dao.upsertCategory(CategoryEntity(newTrimmed, type))
+        val debtTypes = setOf(CATEGORY_DEBT, CATEGORY_CREDIT)
+        if (type in debtTypes) {
+            val debt = uiState.value.debts.firstOrNull { it.name.equals(oldTrimmed, ignoreCase = true) }
+            if (debt != null) {
+                dao.upsertDebt(debt.copy(name = newTrimmed, isCredit = type == CATEGORY_CREDIT))
+            } else if (uiState.value.debts.none { it.name.equals(newTrimmed, ignoreCase = true) }) {
+                dao.upsertDebt(DebtEntity(name = newTrimmed, amount = 0.0, isCredit = type == CATEGORY_CREDIT))
+            }
+        }
+    }
+
+    fun deleteCategory(name: String) = launchIO {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return@launchIO
+        if (dao.categoryUsageCount(trimmed) > 0) {
+            message.value = "Категория используется в операциях, сначала измените их категорию"
+            return@launchIO
+        }
+        dao.deleteCategory(trimmed)
+    }
+
+    fun addMonth() = launchIO {
+        val months = uiState.value.months
+        val last = months.lastOrNull() ?: return@launchIO
+        val next = YearMonth.parse(last.id).plusMonths(1)
+        val lastIncomeFact = dao.getIncomeFactForMonth(last.id)
+        val lastExpenseFact = dao.getExpenseFactForMonth(last.id)
+        val lastCashOnHand = last.carryFromPrev + lastIncomeFact - lastExpenseFact
+        val lastTotalSaved = dao.getTotalSavedUpToMonth(last.id)
+        dao.upsertMonth(
+            MonthEntity(
+                id = next.toString(),
+                title = next.month.getDisplayName(TextStyle.FULL, Locale("ru")) + " ${next.year}",
+                orderIndex = months.size,
+                carryFromPrev = lastCashOnHand,
+                debtLeft = last.debtLeft,
+                savedMoney = lastTotalSaved
+            )
+        )
+        message.value = "Месяц добавлен"
+    }
+
+    fun addMainRow(monthId: String, title: String) = launchIO {
+        if (!ensureMonthEditable(monthId)) return@launchIO
+        if (title.isBlank()) return@launchIO
+        dao.upsertMainRow(MainRowEntity(monthId = monthId, title = title.trim(), sortOrder = uiState.value.mainRows.size + 1))
+    }
+
+    fun addIncome(monthId: String, name: String, amount: Double) = launchIO {
+        if (!ensureMonthEditable(monthId)) return@launchIO
+        val category = name.trim()
+        if (category.isBlank()) return@launchIO
+        ensureCategoryForIncome(category)
+        dao.upsertIncomeRow(IncomeRowEntity(monthId = monthId, date = LocalDate.now().toString(), name = category, amount = amount))
+        adjustDebtByCategory(category, amount)
+    }
+
+    fun addExpense(monthId: String, category: String, amount: Double, bucket: String) = launchIO {
+        if (!ensureMonthEditable(monthId)) return@launchIO
+        val cat = category.trim()
+        if (cat.isBlank()) return@launchIO
+        ensureCategoryForExpense(cat)
+        val categoryType = uiState.value.categories.firstOrNull { it.name.equals(cat, ignoreCase = true) }?.type
+        val resolvedBucket = if (categoryType == CATEGORY_SAVINGS) "В накопления" else bucket
+        dao.upsertExpenseRow(
+            ExpenseRowEntity(
+                monthId = monthId,
+                date = LocalDate.now().toString(),
+                category = cat,
+                amount = amount,
+                bucket = resolvedBucket
+            )
+        )
+        adjustDebtByCategory(cat, -amount)
+    }
+
+    fun addDebt(name: String) = launchIO {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return@launchIO
+        dao.upsertDebt(DebtEntity(name = trimmed, amount = 0.0))
+        dao.upsertCategory(CategoryEntity(trimmed, CATEGORY_DEBT))
+    }
+
+    fun addPlannerRow() = launchIO {
+        val debtLeft = uiState.value.planner.lastOrNull()?.debtLeft ?: uiState.value.debts.sumOf { it.amount }
+        dao.upsertPlannerRow(PlannerRowEntity(date = LocalDate.now().toString(), earned = 0.0, creditPaid = 0.0, saved = 0.0, debtLeft = debtLeft))
+    }
+
+    fun addTask() = launchIO { dao.upsertTask(DayTaskEntity(startHour = 9, endHour = 10, title = "Новый блок")) }
+    fun addGoal(section: String, text: String) = launchIO { dao.upsertGoal(GoalEntity(section = section, text = text)) }
+    fun addQuestion() = launchIO { dao.upsertQuestion(QuestionEntity(question = "Новый вопрос")) }
+    fun addIdentity(section: String) = launchIO { dao.upsertIdentityRow(IdentityRowEntity(section = section, text = "")) }
+    fun addTrait(state: String) = launchIO { dao.upsertTrait(TraitEntity(state = state, text = "")) }
+    fun addMonthlyPayment(title: String, amount: Double, dayOfMonth: Int) = launchIO {
+        val trimmed = title.trim()
+        if (trimmed.isBlank()) return@launchIO
+        val day = dayOfMonth.coerceIn(1, 31)
+        dao.upsertMonthlyPayment(
+            MonthlyPaymentEntity(
+                title = trimmed,
+                amount = amount.coerceAtLeast(0.0),
+                dayOfMonth = day,
+                note = ""
+            )
+        )
+        message.value = "Ежемесячный платеж добавлен"
+    }
+    fun deleteMonthlyPayment(id: Long) = launchIO { dao.deleteMonthlyPayment(id) }
+
+    fun addProject(name: String) = launchIO {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return@launchIO
+        dao.upsertProject(ProjectEntity(name = trimmed, createdAt = LocalDate.now().toString()))
+        message.value = "Проект добавлен"
+    }
+
+    fun deleteProject(projectId: Long) = launchIO {
+        dao.deleteProjectTransactionsByProjectId(projectId)
+        dao.deleteProject(projectId)
+        message.value = "Проект удален"
+    }
+
+    fun addProjectIncome(projectId: Long, amount: Double, title: String = "") = launchIO {
+        dao.upsertProjectTransaction(
+            ProjectTransactionEntity(
+                projectId = projectId,
+                type = PROJECT_TX_INCOME,
+                amount = amount.coerceAtLeast(0.0),
+                date = LocalDate.now().toString(),
+                title = title.trim()
+            )
+        )
+    }
+
+    fun addProjectExpense(projectId: Long, amount: Double, title: String = "") = launchIO {
+        dao.upsertProjectTransaction(
+            ProjectTransactionEntity(
+                projectId = projectId,
+                type = PROJECT_TX_EXPENSE,
+                amount = amount.coerceAtLeast(0.0),
+                date = LocalDate.now().toString(),
+                title = title.trim()
+            )
+        )
+    }
+
+    fun deleteProjectTransaction(transactionId: Long) = launchIO {
+        dao.deleteProjectTransaction(transactionId)
+    }
+
+    fun closeCurrentMonth() = launchIO {
+        val month = uiState.value.months.firstOrNull { it.id == uiState.value.currentMonthId } ?: return@launchIO
+        if (month.isClosed) {
+            message.value = "Месяц уже закрыт"
+            return@launchIO
+        }
+        val incomeFact = uiState.value.incomes.filterNot { it.skipInIncome }.sumOf { it.amount }
+        val expenseFact = uiState.value.expenses.sumOf { it.amount }
+        val savedMoney = dao.getTotalSavedUpToMonth(month.id)
+        val cashOnHand = month.carryFromPrev + incomeFact - expenseFact
+        val nextId = YearMonth.parse(month.id).plusMonths(1).toString()
+        val next = uiState.value.months.firstOrNull { it.id == nextId }
+        if (next != null) dao.upsertMonth(next.copy(carryFromPrev = cashOnHand, debtLeft = month.debtLeft, savedMoney = savedMoney))
+        dao.upsertMonth(
+            month.copy(
+                incomeFact = incomeFact,
+                expenseFact = expenseFact,
+                cashOnHand = cashOnHand,
+                savedMoney = savedMoney,
+                isClosed = true
+            )
+        )
+        message.value = "Месяц закрыт"
+    }
+
+    fun payCredit(amount: Double) = launchIO {
+        val credit = uiState.value.debts.firstOrNull { it.name.contains("credit", true) || it.name.contains("кредит", true) } ?: return@launchIO
+        val newValue = (credit.amount - amount).coerceAtLeast(0.0)
+        dao.upsertDebt(credit.copy(amount = newValue))
+        dao.upsertPlannerRow(PlannerRowEntity(date = LocalDate.now().toString(), earned = 0.0, creditPaid = amount, saved = 0.0, debtLeft = newValue))
+        message.value = "Платеж по кредиту сохранен"
+    }
+
+    fun importExcel(context: Context, uri: Uri) = launchIO {
+        ExcelService.importFromExcel(context, uri, dao)
+        message.value = "Импорт завершен"
+    }
+
+    fun exportExcel(context: Context, uri: Uri) = launchIO {
+        ExcelService.exportToExcel(context, uri, uiState.value)
+        message.value = "Экспорт завершен"
+    }
+
+    fun clearMessage() { message.value = "" }
+
+    private suspend fun seedIfNeeded() {
+        if (dao.monthCount() > 0) return
+        var idx = 0
+        var ym = YearMonth.of(2025, 6)
+        val end = YearMonth.of(2030, 12)
+        while (!ym.isAfter(end)) {
+            val id = ym.toString()
+            dao.upsertMonth(
+                MonthEntity(
+                    id = id,
+                    title = ym.month.getDisplayName(TextStyle.FULL, Locale("ru")) + " ${ym.year}",
+                    orderIndex = idx,
+                    debtLeft = if (idx == 0) 428_100.0 else 0.0
+                )
+            )
+            listOf("Отжимания", "Заработок", "Расход", "Денег в наличии", "Отложено денег", "Остаток долгов")
+                .forEachIndexed { order, title ->
+                    dao.upsertMainRow(MainRowEntity(monthId = id, title = title, sortOrder = order))
+                }
+            idx++
+            ym = ym.plusMonths(1)
+        }
+
+        dao.upsertExpenseSection(ExpenseSectionEntity("Обычные"))
+        dao.upsertExpenseSection(ExpenseSectionEntity("Развлечения"))
+        dao.upsertExpenseSection(ExpenseSectionEntity("В накопления"))
+
+        dao.upsertDebt(DebtEntity(name = "Валера", amount = 0.0))
+        dao.upsertDebt(DebtEntity(name = "Кредиты", amount = 428_100.0))
+        dao.upsertDebt(DebtEntity(name = "Мама", amount = 0.0))
+    }
+
+    private suspend fun syncCategoriesFromRows() {
+        dao.fetchDistinctUsedCategories().forEach { cat ->
+            val trimmed = cat.trim()
+            if (trimmed.isNotBlank() && uiState.value.categories.none { it.name == trimmed }) {
+                dao.upsertCategory(CategoryEntity(trimmed, CATEGORY_BOTH))
+            }
+        }
+        dao.getDebtsSnapshot().forEach { debt ->
+            val debtName = debt.name.trim()
+            if (debtName.isBlank()) return@forEach
+            val current = uiState.value.categories.firstOrNull { it.name == debtName }
+            if (current == null) dao.upsertCategory(CategoryEntity(debtName, CATEGORY_DEBT))
+        }
+    }
+
+    private suspend fun adjustDebtByCategory(categoryName: String, delta: Double) {
+        val trimmed = categoryName.trim()
+        if (trimmed.isBlank()) return
+        val categoryType = uiState.value.categories.firstOrNull { it.name.equals(trimmed, ignoreCase = true) }?.type
+        if (categoryType != CATEGORY_DEBT && categoryType != CATEGORY_CREDIT) return
+
+        val debt = uiState.value.debts.firstOrNull { it.name.trim().equals(trimmed, ignoreCase = true) }
+        if (debt == null) {
+            dao.upsertDebt(DebtEntity(name = trimmed, amount = delta.coerceAtLeast(0.0)))
+            return
+        }
+        val next = (debt.amount + delta).coerceAtLeast(0.0)
+        dao.upsertDebt(debt.copy(amount = next))
+    }
+
+    private suspend fun ensureCategoryForIncome(name: String) {
+        val existing = uiState.value.categories.firstOrNull { it.name == name }
+        val nextType = when (existing?.type) {
+            CATEGORY_EXPENSE -> CATEGORY_BOTH
+            null -> CATEGORY_INCOME
+            else -> existing.type
+        }
+        dao.upsertCategory(CategoryEntity(name, nextType))
+    }
+
+    private suspend fun ensureCategoryForExpense(name: String) {
+        val existing = uiState.value.categories.firstOrNull { it.name == name }
+        val nextType = when (existing?.type) {
+            CATEGORY_INCOME -> CATEGORY_BOTH
+            null -> CATEGORY_EXPENSE
+            else -> existing.type
+        }
+        dao.upsertCategory(CategoryEntity(name, nextType))
+    }
+
+    private fun daoDebtSum(
+        months: List<MonthEntity>,
+        monthId: String,
+        incomes: List<IncomeRowEntity>,
+        expenses: List<ExpenseRowEntity>
+    ): Double {
+        val plannerDebt = uiState.value.planner.lastOrNull()?.debtLeft
+        return plannerDebt ?: uiState.value.debts.sumOf { it.amount }.takeIf { it > 0 }
+            ?: (months.firstOrNull { it.id == monthId }?.debtLeft ?: 0.0)
+    }
+
+    private fun launchIO(block: suspend () -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) { block() }
+    }
+
+    private fun ensureMonthEditable(monthId: String): Boolean {
+        val month = uiState.value.months.firstOrNull { it.id == monthId } ?: return true
+        if (month.isClosed) {
+            message.value = "Месяц закрыт. Редактирование недоступно"
+            return false
+        }
+        return true
+    }
+
+    private fun resolveDefaultMonthId(months: List<MonthEntity>, selected: String): String {
+        if (selected.isNotBlank()) return selected
+        if (months.isEmpty()) return ""
+        val currentMonthId = YearMonth.now().toString()
+        return if (months.any { it.id == currentMonthId }) currentMonthId else months.last().id
+    }
+
+    private fun isProtectedMainRow(row: MainRowEntity): Boolean {
+        val title = row.title.lowercase(Locale.getDefault())
+        return row.sortOrder in 1..5 ||
+            "заработ" in title ||
+            "расход" in title ||
+            "долг" in title ||
+            "накоп" in title ||
+            "факт" in title
+    }
+
+    class Factory(private val application: Application) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = LifeGameViewModel(application) as T
+    }
+}
+
+private data class MonthScopedBlock(
+    val months: List<MonthEntity>,
+    val monthId: String,
+    val mainRows: List<MainRowEntity>,
+    val incomes: List<IncomeRowEntity>,
+    val expenses: List<ExpenseRowEntity>,
+    val categories: List<CategoryEntity>,
+    val sections: List<ExpenseSectionEntity>,
+    val totalSavings: Double,
+    val savingsByCategory: List<SavingsByCategoryEntity>
+)
+
+private data class MonthScopedBase(
+    val mainRows: List<MainRowEntity>,
+    val incomes: List<IncomeRowEntity>,
+    val expenses: List<ExpenseRowEntity>,
+    val categories: List<CategoryEntity>,
+    val sections: List<ExpenseSectionEntity>
+)
+
+private data class GlobalBlockA(
+    val debts: List<DebtEntity>,
+    val planner: List<PlannerRowEntity>,
+    val tasks: List<DayTaskEntity>,
+    val goals: List<GoalEntity>,
+    val questions: List<QuestionEntity>,
+    val monthlyPayments: List<MonthlyPaymentEntity>
+)
+
+private data class GlobalBaseA(
+    val debts: List<DebtEntity>,
+    val planner: List<PlannerRowEntity>,
+    val tasks: List<DayTaskEntity>,
+    val goals: List<GoalEntity>,
+    val questions: List<QuestionEntity>
+)
+
+private data class GlobalBlockB(
+    val identityRows: List<IdentityRowEntity>,
+    val traits: List<TraitEntity>
+)
+
+private data class ProjectBlock(
+    val projects: List<ProjectEntity>,
+    val projectTransactions: List<ProjectTransactionEntity>
+)

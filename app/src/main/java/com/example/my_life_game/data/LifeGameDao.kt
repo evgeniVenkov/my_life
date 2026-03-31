@@ -1,0 +1,238 @@
+package com.example.my_life_game.data
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface LifeGameDao {
+    @Query("SELECT * FROM months ORDER BY orderIndex")
+    fun observeMonths(): Flow<List<MonthEntity>>
+
+    @Query("SELECT * FROM main_rows WHERE monthId = :monthId ORDER BY sortOrder")
+    fun observeMainRows(monthId: String): Flow<List<MainRowEntity>>
+
+    @Query("SELECT * FROM income_rows WHERE monthId = :monthId ORDER BY date")
+    fun observeIncomeRows(monthId: String): Flow<List<IncomeRowEntity>>
+
+    @Query("SELECT * FROM expense_rows WHERE monthId = :monthId ORDER BY date")
+    fun observeExpenseRows(monthId: String): Flow<List<ExpenseRowEntity>>
+
+    @Query("SELECT COALESCE(SUM(amount), 0) FROM expense_rows WHERE monthId <= :monthId AND bucket = 'В накопления'")
+    fun observeTotalSavedUpToMonth(monthId: String): Flow<Double>
+
+    @Query(
+        "SELECT category, COALESCE(SUM(amount), 0) AS amount " +
+            "FROM expense_rows " +
+            "WHERE monthId <= :monthId AND bucket = 'В накопления' " +
+            "GROUP BY category " +
+            "ORDER BY amount DESC"
+    )
+    fun observeSavingsByCategoryUpToMonth(monthId: String): Flow<List<SavingsByCategoryEntity>>
+
+    @Query("SELECT * FROM expense_sections ORDER BY name")
+    fun observeExpenseSections(): Flow<List<ExpenseSectionEntity>>
+
+    @Query("SELECT * FROM categories ORDER BY name")
+    fun observeCategories(): Flow<List<CategoryEntity>>
+
+    @Query("SELECT * FROM debts ORDER BY id")
+    fun observeDebts(): Flow<List<DebtEntity>>
+
+    @Query("SELECT * FROM debts ORDER BY id")
+    suspend fun getDebtsSnapshot(): List<DebtEntity>
+
+    @Query("SELECT * FROM planner_rows ORDER BY date")
+    fun observePlannerRows(): Flow<List<PlannerRowEntity>>
+
+    @Query("SELECT * FROM day_tasks ORDER BY startHour")
+    fun observeTasks(): Flow<List<DayTaskEntity>>
+
+    @Query("SELECT * FROM goals ORDER BY section, id")
+    fun observeGoals(): Flow<List<GoalEntity>>
+
+    @Query("SELECT * FROM questions ORDER BY id")
+    fun observeQuestions(): Flow<List<QuestionEntity>>
+
+    @Query("SELECT * FROM identity_rows ORDER BY section, id")
+    fun observeIdentityRows(): Flow<List<IdentityRowEntity>>
+
+    @Query("SELECT * FROM traits ORDER BY state, id")
+    fun observeTraits(): Flow<List<TraitEntity>>
+
+    @Query("SELECT * FROM monthly_payments ORDER BY dayOfMonth, id")
+    fun observeMonthlyPayments(): Flow<List<MonthlyPaymentEntity>>
+
+    @Query("SELECT * FROM projects ORDER BY createdAt DESC, id DESC")
+    fun observeProjects(): Flow<List<ProjectEntity>>
+
+    @Query("SELECT * FROM project_transactions ORDER BY date DESC, id DESC")
+    fun observeProjectTransactions(): Flow<List<ProjectTransactionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMonth(month: MonthEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMainRow(row: MainRowEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertIncomeRow(row: IncomeRowEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertExpenseRow(row: ExpenseRowEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertExpenseSection(row: ExpenseSectionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCategory(row: CategoryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDebt(row: DebtEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPlannerRow(row: PlannerRowEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTask(row: DayTaskEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGoal(row: GoalEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertQuestion(row: QuestionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertIdentityRow(row: IdentityRowEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTrait(row: TraitEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMonthlyPayment(row: MonthlyPaymentEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertProject(row: ProjectEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertProjectTransaction(row: ProjectTransactionEntity)
+
+    @Query("DELETE FROM main_rows WHERE id = :id")
+    suspend fun deleteMainRow(id: Long)
+
+    @Query("DELETE FROM debts WHERE id = :id")
+    suspend fun deleteDebt(id: Long)
+
+    @Query("DELETE FROM income_rows WHERE id = :id")
+    suspend fun deleteIncome(id: Long)
+
+    @Query("DELETE FROM expense_rows WHERE id = :id")
+    suspend fun deleteExpense(id: Long)
+
+    @Query("DELETE FROM expense_rows WHERE bucket = 'В накопления' AND category = :category")
+    suspend fun deleteSavingsByCategory(category: String)
+
+    @Query("DELETE FROM planner_rows WHERE id = :id")
+    suspend fun deletePlannerRow(id: Long)
+
+    @Query("DELETE FROM expense_sections WHERE name = :name")
+    suspend fun deleteExpenseSection(name: String)
+
+    @Query("DELETE FROM categories WHERE name = :name")
+    suspend fun deleteCategory(name: String)
+
+    @Query("UPDATE income_rows SET name = :newName WHERE name = :oldName")
+    suspend fun renameIncomeCategory(oldName: String, newName: String)
+
+    @Query("UPDATE expense_rows SET category = :newName WHERE category = :oldName")
+    suspend fun renameExpenseCategory(oldName: String, newName: String)
+
+    @Query("SELECT (SELECT COUNT(*) FROM income_rows WHERE name = :name) + (SELECT COUNT(*) FROM expense_rows WHERE category = :name)")
+    suspend fun categoryUsageCount(name: String): Int
+
+    @Query(
+        "SELECT DISTINCT value FROM (" +
+            "SELECT TRIM(name) AS value FROM income_rows WHERE TRIM(name) != '' " +
+            "UNION " +
+            "SELECT TRIM(category) AS value FROM expense_rows WHERE TRIM(category) != ''" +
+            ") ORDER BY value"
+    )
+    suspend fun fetchDistinctUsedCategories(): List<String>
+
+    @Query("SELECT COUNT(*) FROM months")
+    suspend fun monthCount(): Int
+
+    @Query("SELECT COALESCE(SUM(amount), 0) FROM income_rows WHERE monthId = :monthId AND skipInIncome = 0")
+    suspend fun getIncomeFactForMonth(monthId: String): Double
+
+    @Query("SELECT COALESCE(SUM(amount), 0) FROM expense_rows WHERE monthId = :monthId")
+    suspend fun getExpenseFactForMonth(monthId: String): Double
+
+    @Query("SELECT COALESCE(SUM(amount), 0) FROM expense_rows WHERE monthId = :monthId AND bucket = 'В накопления'")
+    suspend fun getSavedMoneyForMonth(monthId: String): Double
+
+    @Query("SELECT COALESCE(SUM(amount), 0) FROM expense_rows WHERE monthId <= :monthId AND bucket = 'В накопления'")
+    suspend fun getTotalSavedUpToMonth(monthId: String): Double
+
+    @Query("DELETE FROM months")
+    suspend fun clearMonths()
+
+    @Query("DELETE FROM main_rows")
+    suspend fun clearMainRows()
+
+    @Query("DELETE FROM income_rows")
+    suspend fun clearIncome()
+
+    @Query("DELETE FROM expense_rows")
+    suspend fun clearExpenses()
+
+    @Query("DELETE FROM expense_sections")
+    suspend fun clearExpenseSections()
+
+    @Query("DELETE FROM categories")
+    suspend fun clearCategories()
+
+    @Query("DELETE FROM debts")
+    suspend fun clearDebts()
+
+    @Query("DELETE FROM planner_rows")
+    suspend fun clearPlanner()
+
+    @Query("DELETE FROM day_tasks")
+    suspend fun clearTasks()
+
+    @Query("DELETE FROM goals")
+    suspend fun clearGoals()
+
+    @Query("DELETE FROM questions")
+    suspend fun clearQuestions()
+
+    @Query("DELETE FROM identity_rows")
+    suspend fun clearIdentityRows()
+
+    @Query("DELETE FROM traits")
+    suspend fun clearTraits()
+
+    @Query("DELETE FROM monthly_payments WHERE id = :id")
+    suspend fun deleteMonthlyPayment(id: Long)
+
+    @Query("DELETE FROM monthly_payments")
+    suspend fun clearMonthlyPayments()
+
+    @Query("DELETE FROM projects WHERE id = :id")
+    suspend fun deleteProject(id: Long)
+
+    @Query("DELETE FROM project_transactions WHERE id = :id")
+    suspend fun deleteProjectTransaction(id: Long)
+
+    @Query("DELETE FROM project_transactions WHERE projectId = :projectId")
+    suspend fun deleteProjectTransactionsByProjectId(projectId: Long)
+
+    @Query("DELETE FROM projects")
+    suspend fun clearProjects()
+
+    @Query("DELETE FROM project_transactions")
+    suspend fun clearProjectTransactions()
+}
