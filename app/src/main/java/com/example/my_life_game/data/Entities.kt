@@ -158,3 +158,47 @@ data class SavingsByCategoryEntity(
     val category: String,
     val amount: Double
 )
+
+@Entity(tableName = "task_categories")
+data class TaskCategoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val colorHex: String = "#1DB954"
+)
+
+@Entity(tableName = "todo_tasks")
+data class TodoTaskEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val note: String = "",
+    val categoryId: Long? = null,
+    val deadlineAtMillis: Long? = null,
+    val reminderMinutesBefore: Int = 60,
+    val isDone: Boolean = false,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val completedAtMillis: Long? = null,
+    val reminderSentForDeadlineMillis: Long? = null
+)
+
+@Entity(tableName = "habits")
+data class HabitEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val note: String = "",
+    val categoryId: Long? = null,
+    val frequencyType: String = "DAILY",
+    val intervalDays: Int = 1,
+    val daysOfWeekCsv: String = "",
+    val remindersEnabled: Boolean = true,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val archived: Boolean = false,
+    val lastReminderDate: String = ""
+)
+
+@Entity(tableName = "habit_logs")
+data class HabitLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val habitId: Long,
+    val doneDate: String,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)

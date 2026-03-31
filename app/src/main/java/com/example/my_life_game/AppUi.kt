@@ -1579,7 +1579,7 @@ private fun EditablePlannerRow(row: PlannerRowEntity, onSave: (PlannerRowEntity)
 
 @Composable
 private fun TasksScreen(state: UiState, vm: LifeGameViewModel) {
-    LazyColumn { items(state.tasks) { t -> Text("${t.startHour}-${t.endHour} ${t.title}", color = Color.White) } }
+    TasksModernScreenV2(state = state, vm = vm)
 }
 
 @Composable

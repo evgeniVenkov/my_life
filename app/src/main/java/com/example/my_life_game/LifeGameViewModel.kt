@@ -12,6 +12,8 @@ import com.example.my_life_game.data.DebtEntity
 import com.example.my_life_game.data.CategoryEntity
 import com.example.my_life_game.data.ExpenseRowEntity
 import com.example.my_life_game.data.ExpenseSectionEntity
+import com.example.my_life_game.data.HabitEntity
+import com.example.my_life_game.data.HabitLogEntity
 import com.example.my_life_game.data.GoalEntity
 import com.example.my_life_game.data.IdentityRowEntity
 import com.example.my_life_game.data.IncomeRowEntity
@@ -24,7 +26,9 @@ import com.example.my_life_game.data.ProjectEntity
 import com.example.my_life_game.data.ProjectTransactionEntity
 import com.example.my_life_game.data.QuestionEntity
 import com.example.my_life_game.data.SavingsByCategoryEntity
+import com.example.my_life_game.data.TaskCategoryEntity
 import com.example.my_life_game.data.TraitEntity
+import com.example.my_life_game.data.TodoTaskEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +39,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.YearMonth
 import java.time.format.TextStyle
 import java.util.Locale
@@ -57,9 +62,31 @@ data class UiState(
     val monthlyPayments: List<MonthlyPaymentEntity> = emptyList(),
     val projects: List<ProjectEntity> = emptyList(),
     val projectTransactions: List<ProjectTransactionEntity> = emptyList(),
+    val taskCategories: List<TaskCategoryEntity> = emptyList(),
+    val todoTasks: List<TodoTaskEntity> = emptyList(),
+    val habits: List<HabitEntity> = emptyList(),
+    val habitLogs: List<HabitLogEntity> = emptyList(),
+    val taskStats: TaskStats = TaskStats(),
+    val habitStats: HabitStats = HabitStats(),
     val totalSavings: Double = 0.0,
     val savingsByCategory: List<SavingsByCategoryEntity> = emptyList(),
     val message: String = ""
+)
+
+data class TaskStats(
+    val total: Int = 0,
+    val completed: Int = 0,
+    val open: Int = 0,
+    val overdue: Int = 0,
+    val completionRate: Int = 0
+)
+
+data class HabitStats(
+    val activeHabits: Int = 0,
+    val completedToday: Int = 0,
+    val dueToday: Int = 0,
+    val logsLast30Days: Int = 0,
+    val completionRateToday: Int = 0
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -77,6 +104,9 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         const val CATEGORY_SAVINGS = "SAVINGS"
         const val PROJECT_TX_INCOME = "INCOME"
         const val PROJECT_TX_EXPENSE = "EXPENSE"
+        const val HABIT_DAILY = "DAILY"
+        const val HABIT_WEEKLY = "WEEKLY"
+        const val HABIT_INTERVAL = "INTERVAL"
     }
 
     private val monthFlow = combine(dao.observeMonths(), selectedMonth) { months, selected ->
@@ -147,7 +177,18 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         ProjectBlock(projects, projectTransactions)
     }
 
-    val uiState: StateFlow<UiState> = combine(monthScopedFlow, globalA, globalB, projectFlow, message) { m, a, b, p, msg ->
+    private val tasksHabitsFlow = combine(
+        dao.observeTaskCategories(),
+        dao.observeTodoTasks(),
+        dao.observeHabits(),
+        dao.observeHabitLogs()
+    ) { taskCategories, todoTasks, habits, habitLogs ->
+        val taskStats = buildTaskStats(todoTasks)
+        val habitStats = buildHabitStats(habits, habitLogs)
+        TasksHabitsBlock(taskCategories, todoTasks, habits, habitLogs, taskStats, habitStats)
+    }
+
+    private val baseUiStateFlow = combine(monthScopedFlow, globalA, globalB, projectFlow, tasksHabitsFlow) { m, a, b, p, th ->
         if (selectedMonth.value.isEmpty() && m.months.isNotEmpty()) {
             selectedMonth.value = resolveDefaultMonthId(m.months, selectedMonth.value)
         }
@@ -167,12 +208,21 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
             monthlyPayments = a.monthlyPayments,
             projects = p.projects,
             projectTransactions = p.projectTransactions,
+            taskCategories = th.taskCategories,
+            todoTasks = th.todoTasks,
+            habits = th.habits,
+            habitLogs = th.habitLogs,
+            taskStats = th.taskStats,
+            habitStats = th.habitStats,
             identityRows = b.identityRows,
             traits = b.traits,
             totalSavings = m.totalSavings,
-            savingsByCategory = m.savingsByCategory,
-            message = msg
+            savingsByCategory = m.savingsByCategory
         )
+    }
+
+    val uiState: StateFlow<UiState> = combine(baseUiStateFlow, message) { base, msg ->
+        base.copy(message = msg)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
 
     init {
@@ -231,6 +281,120 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
     fun savePlanner(row: PlannerRowEntity) = launchIO { dao.upsertPlannerRow(row) }
     fun deletePlannerRow(id: Long) = launchIO { dao.deletePlannerRow(id) }
     fun saveTask(row: DayTaskEntity) = launchIO { dao.upsertTask(row) }
+    fun addTaskCategory(name: String, colorHex: String = "#1DB954") = launchIO {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return@launchIO
+        dao.upsertTaskCategory(TaskCategoryEntity(name = trimmed, colorHex = colorHex))
+    }
+
+    fun saveTaskCategory(category: TaskCategoryEntity) = launchIO {
+        val trimmed = category.name.trim()
+        if (trimmed.isBlank()) return@launchIO
+        dao.upsertTaskCategory(category.copy(name = trimmed))
+    }
+
+    fun deleteTaskCategory(categoryId: Long) = launchIO {
+        dao.detachTasksFromCategory(categoryId)
+        dao.detachHabitsFromCategory(categoryId)
+        dao.deleteTaskCategory(categoryId)
+    }
+
+    fun addTodoTask(
+        title: String,
+        note: String = "",
+        categoryId: Long? = null,
+        deadlineAtMillis: Long? = null,
+        reminderMinutesBefore: Int = 60
+    ) = launchIO {
+        val trimmed = title.trim()
+        if (trimmed.isBlank()) return@launchIO
+        dao.upsertTodoTask(
+            TodoTaskEntity(
+                title = trimmed,
+                note = note.trim(),
+                categoryId = categoryId,
+                deadlineAtMillis = deadlineAtMillis,
+                reminderMinutesBefore = reminderMinutesBefore.coerceAtLeast(5),
+                reminderSentForDeadlineMillis = null
+            )
+        )
+    }
+
+    fun saveTodoTask(task: TodoTaskEntity) = launchIO {
+        val trimmed = task.title.trim()
+        if (trimmed.isBlank()) return@launchIO
+        dao.upsertTodoTask(task.copy(title = trimmed, note = task.note.trim()))
+    }
+
+    fun toggleTodoDone(taskId: Long, done: Boolean) = launchIO {
+        val task = uiState.value.todoTasks.firstOrNull { it.id == taskId } ?: return@launchIO
+        dao.upsertTodoTask(
+            task.copy(
+                isDone = done,
+                completedAtMillis = if (done) System.currentTimeMillis() else null
+            )
+        )
+    }
+
+    fun deleteTodoTask(taskId: Long) = launchIO { dao.deleteTodoTask(taskId) }
+
+    fun addHabit(
+        title: String,
+        note: String = "",
+        categoryId: Long? = null,
+        frequencyType: String = HABIT_DAILY,
+        intervalDays: Int = 1,
+        daysOfWeekCsv: String = "",
+        remindersEnabled: Boolean = true
+    ) = launchIO {
+        val trimmed = title.trim()
+        if (trimmed.isBlank()) return@launchIO
+        dao.upsertHabit(
+            HabitEntity(
+                title = trimmed,
+                note = note.trim(),
+                categoryId = categoryId,
+                frequencyType = frequencyType,
+                intervalDays = intervalDays.coerceAtLeast(1),
+                daysOfWeekCsv = daysOfWeekCsv,
+                remindersEnabled = remindersEnabled
+            )
+        )
+    }
+
+    fun saveHabit(habit: HabitEntity) = launchIO {
+        val trimmed = habit.title.trim()
+        if (trimmed.isBlank()) return@launchIO
+        dao.upsertHabit(habit.copy(title = trimmed, note = habit.note.trim(), intervalDays = habit.intervalDays.coerceAtLeast(1)))
+    }
+
+    fun deleteHabit(habitId: Long) = launchIO {
+        dao.deleteHabitLogsByHabitId(habitId)
+        dao.deleteHabit(habitId)
+    }
+
+    fun toggleHabitDoneToday(habitId: Long, done: Boolean) = launchIO {
+        val date = LocalDate.now().toString()
+        if (done) {
+            if (dao.habitDoneCountForDate(habitId, date) == 0) {
+                dao.upsertHabitLog(HabitLogEntity(habitId = habitId, doneDate = date))
+            }
+        } else {
+            dao.deleteHabitLogByDate(habitId, date)
+        }
+    }
+
+    fun markHabitDone(habitId: Long, date: LocalDate) = launchIO {
+        val key = date.toString()
+        if (dao.habitDoneCountForDate(habitId, key) == 0) {
+            dao.upsertHabitLog(HabitLogEntity(habitId = habitId, doneDate = key))
+        }
+    }
+
+    fun unmarkHabitDone(habitId: Long, date: LocalDate) = launchIO {
+        dao.deleteHabitLogByDate(habitId, date.toString())
+    }
+
     fun saveGoal(row: GoalEntity) = launchIO { dao.upsertGoal(row) }
     fun saveQuestion(row: QuestionEntity) = launchIO { dao.upsertQuestion(row) }
     fun saveIdentity(row: IdentityRowEntity) = launchIO { dao.upsertIdentityRow(row) }
@@ -369,7 +533,15 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         dao.upsertPlannerRow(PlannerRowEntity(date = LocalDate.now().toString(), earned = 0.0, creditPaid = 0.0, saved = 0.0, debtLeft = debtLeft))
     }
 
-    fun addTask() = launchIO { dao.upsertTask(DayTaskEntity(startHour = 9, endHour = 10, title = "Новый блок")) }
+    fun addTask() = launchIO {
+        dao.upsertTodoTask(
+            TodoTaskEntity(
+                title = "Новая задача",
+                deadlineAtMillis = LocalDate.now().plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli(),
+                reminderMinutesBefore = 180
+            )
+        )
+    }
     fun addGoal(section: String, text: String) = launchIO { dao.upsertGoal(GoalEntity(section = section, text = text)) }
     fun addQuestion() = launchIO { dao.upsertQuestion(QuestionEntity(question = "Новый вопрос")) }
     fun addIdentity(section: String) = launchIO { dao.upsertIdentityRow(IdentityRowEntity(section = section, text = "")) }
@@ -573,6 +745,38 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) { block() }
     }
 
+    private fun buildTaskStats(tasks: List<TodoTaskEntity>): TaskStats {
+        val now = System.currentTimeMillis()
+        val total = tasks.size
+        val completed = tasks.count { it.isDone }
+        val open = total - completed
+        val overdue = tasks.count { !it.isDone && (it.deadlineAtMillis ?: Long.MAX_VALUE) < now }
+        val completionRate = if (total == 0) 0 else ((completed * 100.0) / total).toInt()
+        return TaskStats(total = total, completed = completed, open = open, overdue = overdue, completionRate = completionRate)
+    }
+
+    private fun buildHabitStats(habits: List<HabitEntity>, logs: List<HabitLogEntity>): HabitStats {
+        val active = habits.filter { !it.archived }
+        val today = LocalDate.now()
+        val todayKey = today.toString()
+        val doneTodaySet = logs.asSequence()
+            .filter { it.doneDate == todayKey }
+            .map { it.habitId }
+            .toSet()
+        val dueToday = active.count { isHabitDueOnDate(it, today) }
+        val completedToday = active.count { it.id in doneTodaySet }
+        val completionRateToday = if (dueToday == 0) 0 else ((completedToday * 100.0) / dueToday).toInt()
+        val fromDate = today.minusDays(29).toString()
+        val logsLast30Days = logs.count { it.doneDate >= fromDate }
+        return HabitStats(
+            activeHabits = active.size,
+            completedToday = completedToday,
+            dueToday = dueToday,
+            logsLast30Days = logsLast30Days,
+            completionRateToday = completionRateToday
+        )
+    }
+
     private fun ensureMonthEditable(monthId: String): Boolean {
         val month = uiState.value.months.firstOrNull { it.id == monthId } ?: return true
         if (month.isClosed) {
@@ -602,6 +806,26 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
     class Factory(private val application: Application) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T = LifeGameViewModel(application) as T
+    }
+}
+
+fun isHabitDueOnDate(habit: HabitEntity, date: LocalDate): Boolean {
+    return when (habit.frequencyType) {
+        LifeGameViewModel.HABIT_DAILY -> true
+        LifeGameViewModel.HABIT_WEEKLY -> {
+            val days = habit.daysOfWeekCsv.split(",")
+                .mapNotNull { it.trim().toIntOrNull() }
+                .toSet()
+            date.dayOfWeek.value in days
+        }
+        LifeGameViewModel.HABIT_INTERVAL -> {
+            val created = runCatching {
+                java.time.Instant.ofEpochMilli(habit.createdAtMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+            }.getOrDefault(date)
+            val delta = java.time.temporal.ChronoUnit.DAYS.between(created, date).toInt()
+            delta >= 0 && delta % habit.intervalDays.coerceAtLeast(1) == 0
+        }
+        else -> true
     }
 }
 
@@ -650,4 +874,13 @@ private data class GlobalBlockB(
 private data class ProjectBlock(
     val projects: List<ProjectEntity>,
     val projectTransactions: List<ProjectTransactionEntity>
+)
+
+private data class TasksHabitsBlock(
+    val taskCategories: List<TaskCategoryEntity>,
+    val todoTasks: List<TodoTaskEntity>,
+    val habits: List<HabitEntity>,
+    val habitLogs: List<HabitLogEntity>,
+    val taskStats: TaskStats,
+    val habitStats: HabitStats
 )

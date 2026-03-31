@@ -24,9 +24,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TraitEntity::class,
         MonthlyPaymentEntity::class,
         ProjectEntity::class,
-        ProjectTransactionEntity::class
+        ProjectTransactionEntity::class,
+        TaskCategoryEntity::class,
+        TodoTaskEntity::class,
+        HabitEntity::class,
+        HabitLogEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class LifeGameDatabase : RoomDatabase() {
@@ -89,6 +93,50 @@ abstract class LifeGameDatabase : RoomDatabase() {
                 )
             }
         }
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `task_categories` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`colorHex` TEXT NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `todo_tasks` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`title` TEXT NOT NULL, " +
+                        "`note` TEXT NOT NULL, " +
+                        "`categoryId` INTEGER, " +
+                        "`deadlineAtMillis` INTEGER, " +
+                        "`reminderMinutesBefore` INTEGER NOT NULL, " +
+                        "`isDone` INTEGER NOT NULL, " +
+                        "`createdAtMillis` INTEGER NOT NULL, " +
+                        "`completedAtMillis` INTEGER, " +
+                        "`reminderSentForDeadlineMillis` INTEGER)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `habits` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`title` TEXT NOT NULL, " +
+                        "`note` TEXT NOT NULL, " +
+                        "`categoryId` INTEGER, " +
+                        "`frequencyType` TEXT NOT NULL, " +
+                        "`intervalDays` INTEGER NOT NULL, " +
+                        "`daysOfWeekCsv` TEXT NOT NULL, " +
+                        "`remindersEnabled` INTEGER NOT NULL, " +
+                        "`createdAtMillis` INTEGER NOT NULL, " +
+                        "`archived` INTEGER NOT NULL, " +
+                        "`lastReminderDate` TEXT NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `habit_logs` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`habitId` INTEGER NOT NULL, " +
+                        "`doneDate` TEXT NOT NULL, " +
+                        "`createdAtMillis` INTEGER NOT NULL)"
+                )
+            }
+        }
 
         @Volatile
         private var INSTANCE: LifeGameDatabase? = null
@@ -99,7 +147,7 @@ abstract class LifeGameDatabase : RoomDatabase() {
                     context.applicationContext,
                     LifeGameDatabase::class.java,
                     "life_game.db"
-                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

@@ -71,6 +71,18 @@ interface LifeGameDao {
     @Query("SELECT * FROM project_transactions ORDER BY date DESC, id DESC")
     fun observeProjectTransactions(): Flow<List<ProjectTransactionEntity>>
 
+    @Query("SELECT * FROM task_categories ORDER BY name")
+    fun observeTaskCategories(): Flow<List<TaskCategoryEntity>>
+
+    @Query("SELECT * FROM todo_tasks ORDER BY isDone ASC, CASE WHEN deadlineAtMillis IS NULL THEN 1 ELSE 0 END ASC, deadlineAtMillis ASC, createdAtMillis DESC")
+    fun observeTodoTasks(): Flow<List<TodoTaskEntity>>
+
+    @Query("SELECT * FROM habits WHERE archived = 0 ORDER BY title")
+    fun observeHabits(): Flow<List<HabitEntity>>
+
+    @Query("SELECT * FROM habit_logs ORDER BY doneDate DESC, id DESC")
+    fun observeHabitLogs(): Flow<List<HabitLogEntity>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMonth(month: MonthEntity)
 
@@ -118,6 +130,18 @@ interface LifeGameDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertProjectTransaction(row: ProjectTransactionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTaskCategory(row: TaskCategoryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTodoTask(row: TodoTaskEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHabit(row: HabitEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHabitLog(row: HabitLogEntity)
 
     @Query("DELETE FROM main_rows WHERE id = :id")
     suspend fun deleteMainRow(id: Long)
@@ -230,9 +254,63 @@ interface LifeGameDao {
     @Query("DELETE FROM project_transactions WHERE projectId = :projectId")
     suspend fun deleteProjectTransactionsByProjectId(projectId: Long)
 
+    @Query("DELETE FROM task_categories WHERE id = :id")
+    suspend fun deleteTaskCategory(id: Long)
+
+    @Query("UPDATE todo_tasks SET categoryId = NULL WHERE categoryId = :categoryId")
+    suspend fun detachTasksFromCategory(categoryId: Long)
+
+    @Query("UPDATE habits SET categoryId = NULL WHERE categoryId = :categoryId")
+    suspend fun detachHabitsFromCategory(categoryId: Long)
+
+    @Query("DELETE FROM todo_tasks WHERE id = :id")
+    suspend fun deleteTodoTask(id: Long)
+
+    @Query("DELETE FROM habits WHERE id = :id")
+    suspend fun deleteHabit(id: Long)
+
+    @Query("DELETE FROM habit_logs WHERE id = :id")
+    suspend fun deleteHabitLog(id: Long)
+
+    @Query("DELETE FROM habit_logs WHERE habitId = :habitId")
+    suspend fun deleteHabitLogsByHabitId(habitId: Long)
+
+    @Query("SELECT COUNT(*) FROM habit_logs WHERE habitId = :habitId AND doneDate = :doneDate")
+    suspend fun habitDoneCountForDate(habitId: Long, doneDate: String): Int
+
+    @Query("DELETE FROM habit_logs WHERE habitId = :habitId AND doneDate = :doneDate")
+    suspend fun deleteHabitLogByDate(habitId: Long, doneDate: String)
+
+    @Query("SELECT * FROM todo_tasks WHERE isDone = 0")
+    suspend fun getOpenTodoTasksSnapshot(): List<TodoTaskEntity>
+
+    @Query("SELECT * FROM habits WHERE archived = 0")
+    suspend fun getActiveHabitsSnapshot(): List<HabitEntity>
+
+    @Query("SELECT * FROM habit_logs WHERE doneDate = :doneDate")
+    suspend fun getHabitLogsByDate(doneDate: String): List<HabitLogEntity>
+
+    @Query("UPDATE todo_tasks SET reminderSentForDeadlineMillis = :deadlineMillis WHERE id = :id")
+    suspend fun markTodoReminderSent(id: Long, deadlineMillis: Long)
+
+    @Query("UPDATE habits SET lastReminderDate = :date WHERE id = :id")
+    suspend fun markHabitReminderSent(id: Long, date: String)
+
     @Query("DELETE FROM projects")
     suspend fun clearProjects()
 
     @Query("DELETE FROM project_transactions")
     suspend fun clearProjectTransactions()
+
+    @Query("DELETE FROM task_categories")
+    suspend fun clearTaskCategories()
+
+    @Query("DELETE FROM todo_tasks")
+    suspend fun clearTodoTasks()
+
+    @Query("DELETE FROM habits")
+    suspend fun clearHabits()
+
+    @Query("DELETE FROM habit_logs")
+    suspend fun clearHabitLogs()
 }
