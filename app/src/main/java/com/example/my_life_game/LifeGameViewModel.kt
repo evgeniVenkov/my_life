@@ -20,6 +20,10 @@ import com.example.my_life_game.data.IdentityRowEntity
 import com.example.my_life_game.data.IncomeRowEntity
 import com.example.my_life_game.data.LifeGameDatabase
 import com.example.my_life_game.data.MainRowEntity
+import com.example.my_life_game.data.MeAchievedItemEntity
+import com.example.my_life_game.data.MeCurrentItemEntity
+import com.example.my_life_game.data.MeFutureLetterEntity
+import com.example.my_life_game.data.MeVisionEntity
 import com.example.my_life_game.data.MonthlyPaymentEntity
 import com.example.my_life_game.data.MonthEntity
 import com.example.my_life_game.data.PlannerRowEntity
@@ -61,6 +65,10 @@ data class UiState(
     val questions: List<QuestionEntity> = emptyList(),
     val identityRows: List<IdentityRowEntity> = emptyList(),
     val traits: List<TraitEntity> = emptyList(),
+    val meVision: MeVisionEntity? = null,
+    val meCurrentItems: List<MeCurrentItemEntity> = emptyList(),
+    val meAchievedItems: List<MeAchievedItemEntity> = emptyList(),
+    val meFutureLetters: List<MeFutureLetterEntity> = emptyList(),
     val monthlyPayments: List<MonthlyPaymentEntity> = emptyList(),
     val projects: List<ProjectEntity> = emptyList(),
     val projectTransactions: List<ProjectTransactionEntity> = emptyList(),
@@ -181,6 +189,15 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         GlobalBlockB(identityRows, traits)
     }
 
+    private val meFlow = combine(
+        dao.observeMeVision(),
+        dao.observeMeCurrentItems(),
+        dao.observeMeAchievedItems(),
+        dao.observeMeFutureLetters()
+    ) { meVision, meCurrentItems, meAchievedItems, meFutureLetters ->
+        MeBlock(meVision, meCurrentItems, meAchievedItems, meFutureLetters)
+    }
+
     private val projectFlow = combine(dao.observeProjects(), dao.observeProjectTransactions()) { projects, projectTransactions ->
         ProjectBlock(projects, projectTransactions)
     }
@@ -203,7 +220,7 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         WimHofBlock(sessions, coldShowerLogs)
     }
 
-    private val baseUiStateFlow = combine(monthScopedFlow, globalA, globalB, projectFlow, tasksHabitsFlow) { m, a, b, p, th ->
+    private val baseUiStateNoMeFlow = combine(monthScopedFlow, globalA, globalB, projectFlow, tasksHabitsFlow) { m, a, b, p, th ->
         if (selectedMonth.value.isEmpty() && m.months.isNotEmpty()) {
             selectedMonth.value = resolveDefaultMonthId(m.months, selectedMonth.value)
         }
@@ -233,6 +250,15 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
             traits = b.traits,
             totalSavings = m.totalSavings,
             savingsByCategory = m.savingsByCategory
+        )
+    }
+
+    private val baseUiStateFlow = combine(baseUiStateNoMeFlow, meFlow) { base, me ->
+        base.copy(
+            meVision = me.vision,
+            meCurrentItems = me.currentItems,
+            meAchievedItems = me.achievedItems,
+            meFutureLetters = me.futureLetters
         )
     }
 
@@ -465,6 +491,80 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
     fun saveQuestion(row: QuestionEntity) = launchIO { dao.upsertQuestion(row) }
     fun saveIdentity(row: IdentityRowEntity) = launchIO { dao.upsertIdentityRow(row) }
     fun saveTrait(row: TraitEntity) = launchIO { dao.upsertTrait(row) }
+    fun saveMeVision(text: String) = launchIO {
+        dao.upsertMeVision(
+            MeVisionEntity(
+                id = 1,
+                text = text.trim(),
+                updatedAtMillis = System.currentTimeMillis()
+            )
+        )
+    }
+
+    fun addMeCurrentItem(text: String, periodicity: String) = launchIO {
+        val content = text.trim()
+        val period = periodicity.trim()
+        if (content.isBlank() || period.isBlank()) return@launchIO
+        dao.upsertMeCurrentItem(
+            MeCurrentItemEntity(
+                text = content,
+                periodicity = period,
+                isActive = true,
+                createdAtMillis = System.currentTimeMillis(),
+                archivedAtMillis = null
+            )
+        )
+    }
+
+    fun archiveMeCurrentItem(id: Long) = launchIO {
+        dao.archiveMeCurrentItem(id = id, archivedAtMillis = System.currentTimeMillis())
+    }
+
+    fun addMeAchievedItem(text: String) = launchIO {
+        val content = text.trim()
+        if (content.isBlank()) return@launchIO
+        dao.upsertMeAchievedItem(
+            MeAchievedItemEntity(
+                text = content,
+                hasIt = false,
+                createdAtMillis = System.currentTimeMillis(),
+                updatedAtMillis = System.currentTimeMillis()
+            )
+        )
+    }
+
+    fun toggleMeAchievedItem(id: Long, hasIt: Boolean) = launchIO {
+        val row = uiState.value.meAchievedItems.firstOrNull { it.id == id } ?: return@launchIO
+        dao.upsertMeAchievedItem(
+            row.copy(
+                hasIt = hasIt,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+        )
+    }
+
+    fun deleteMeAchievedItem(id: Long) = launchIO {
+        dao.deleteMeAchievedItem(id)
+    }
+
+    fun addFutureLetter(text: String, unlockAtMillis: Long) = launchIO {
+        val content = text.trim()
+        if (content.isBlank()) return@launchIO
+        dao.upsertMeFutureLetter(
+            MeFutureLetterEntity(
+                text = content,
+                unlockAtMillis = unlockAtMillis,
+                createdAtMillis = System.currentTimeMillis()
+            )
+        )
+    }
+
+    fun openFutureLetter(id: Long) = launchIO {
+        val letter = uiState.value.meFutureLetters.firstOrNull { it.id == id } ?: return@launchIO
+        if (System.currentTimeMillis() < letter.unlockAtMillis) return@launchIO
+        if (letter.openedAtMillis != null) return@launchIO
+        dao.markFutureLetterOpened(id = id, openedAtMillis = System.currentTimeMillis())
+    }
 
     fun addExpenseSection(name: String) = launchIO {
         if (name.isNotBlank()) dao.upsertExpenseSection(ExpenseSectionEntity(name.trim()))
@@ -1011,4 +1111,11 @@ private data class TasksHabitsBlock(
 private data class WimHofBlock(
     val sessions: List<WimHofSessionEntity>,
     val coldShowerLogs: List<ColdShowerLogEntity>
+)
+
+private data class MeBlock(
+    val vision: MeVisionEntity?,
+    val currentItems: List<MeCurrentItemEntity>,
+    val achievedItems: List<MeAchievedItemEntity>,
+    val futureLetters: List<MeFutureLetterEntity>
 )

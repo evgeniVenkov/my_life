@@ -30,9 +30,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         HabitEntity::class,
         HabitLogEntity::class,
         WimHofSessionEntity::class,
-        ColdShowerLogEntity::class
+        ColdShowerLogEntity::class,
+        MeVisionEntity::class,
+        MeCurrentItemEntity::class,
+        MeAchievedItemEntity::class,
+        MeFutureLetterEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class LifeGameDatabase : RoomDatabase() {
@@ -176,6 +180,42 @@ abstract class LifeGameDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE `goals` ADD COLUMN `previousSection` TEXT NOT NULL DEFAULT ''")
             }
         }
+        private val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `me_vision` (" +
+                        "`id` INTEGER NOT NULL, " +
+                        "`text` TEXT NOT NULL, " +
+                        "`updatedAtMillis` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`id`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `me_current_items` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`text` TEXT NOT NULL, " +
+                        "`periodicity` TEXT NOT NULL, " +
+                        "`isActive` INTEGER NOT NULL, " +
+                        "`createdAtMillis` INTEGER NOT NULL, " +
+                        "`archivedAtMillis` INTEGER)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `me_achieved_items` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`text` TEXT NOT NULL, " +
+                        "`hasIt` INTEGER NOT NULL, " +
+                        "`createdAtMillis` INTEGER NOT NULL, " +
+                        "`updatedAtMillis` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `me_future_letters` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`text` TEXT NOT NULL, " +
+                        "`unlockAtMillis` INTEGER NOT NULL, " +
+                        "`createdAtMillis` INTEGER NOT NULL, " +
+                        "`openedAtMillis` INTEGER)"
+                )
+            }
+        }
 
         @Volatile
         private var INSTANCE: LifeGameDatabase? = null
@@ -196,7 +236,8 @@ abstract class LifeGameDatabase : RoomDatabase() {
                     MIGRATION_8_9,
                     MIGRATION_9_10,
                     MIGRATION_10_11,
-                    MIGRATION_11_12
+                    MIGRATION_11_12,
+                    MIGRATION_12_13
                 )
                     .fallbackToDestructiveMigration()
                     .build()

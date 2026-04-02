@@ -77,7 +77,6 @@ import com.example.my_life_game.data.MainRowEntity
 import com.example.my_life_game.data.MonthEntity
 import com.example.my_life_game.data.MonthlyPaymentEntity
 import com.example.my_life_game.data.PlannerRowEntity
-import com.example.my_life_game.data.TraitEntity
 import java.time.LocalDate
 import java.time.YearMonth
 import java.util.Locale
@@ -1900,7 +1899,7 @@ private fun goalSectionTitle(section: String): String = when (section) {
 
 @Composable
 private fun MeScreen(state: UiState, vm: LifeGameViewModel) {
-    LazyColumn { items(state.traits) { t: TraitEntity -> Text("${t.state}: ${t.text}", color = Color.White) } }
+    MeModernScreen(state = state, vm = vm)
 }
 
 @Composable

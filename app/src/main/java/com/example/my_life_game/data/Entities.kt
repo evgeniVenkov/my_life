@@ -222,3 +222,38 @@ data class ColdShowerLogEntity(
     val date: String,
     val durationSeconds: Int
 )
+
+@Entity(tableName = "me_vision")
+data class MeVisionEntity(
+    @PrimaryKey val id: Int = 1,
+    val text: String = "",
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "me_current_items")
+data class MeCurrentItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val text: String,
+    val periodicity: String,
+    val isActive: Boolean = true,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val archivedAtMillis: Long? = null
+)
+
+@Entity(tableName = "me_achieved_items")
+data class MeAchievedItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val text: String,
+    val hasIt: Boolean = false,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "me_future_letters")
+data class MeFutureLetterEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val text: String,
+    val unlockAtMillis: Long,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val openedAtMillis: Long? = null
+)

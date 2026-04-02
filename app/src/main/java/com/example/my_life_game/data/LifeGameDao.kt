@@ -89,6 +89,18 @@ interface LifeGameDao {
     @Query("SELECT * FROM cold_shower_logs ORDER BY date DESC, id DESC")
     fun observeColdShowerLogs(): Flow<List<ColdShowerLogEntity>>
 
+    @Query("SELECT * FROM me_vision WHERE id = 1")
+    fun observeMeVision(): Flow<MeVisionEntity?>
+
+    @Query("SELECT * FROM me_current_items ORDER BY isActive DESC, createdAtMillis DESC, id DESC")
+    fun observeMeCurrentItems(): Flow<List<MeCurrentItemEntity>>
+
+    @Query("SELECT * FROM me_achieved_items ORDER BY hasIt DESC, updatedAtMillis DESC, id DESC")
+    fun observeMeAchievedItems(): Flow<List<MeAchievedItemEntity>>
+
+    @Query("SELECT * FROM me_future_letters ORDER BY createdAtMillis DESC, id DESC")
+    fun observeMeFutureLetters(): Flow<List<MeFutureLetterEntity>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMonth(month: MonthEntity)
 
@@ -157,6 +169,18 @@ interface LifeGameDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertColdShowerLog(row: ColdShowerLogEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMeVision(row: MeVisionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMeCurrentItem(row: MeCurrentItemEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMeAchievedItem(row: MeAchievedItemEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMeFutureLetter(row: MeFutureLetterEntity)
 
     @Query("DELETE FROM main_rows WHERE id = :id")
     suspend fun deleteMainRow(id: Long)
@@ -337,4 +361,31 @@ interface LifeGameDao {
 
     @Query("DELETE FROM cold_shower_logs")
     suspend fun clearColdShowerLogs()
+
+    @Query("UPDATE me_current_items SET isActive = 0, archivedAtMillis = :archivedAtMillis WHERE id = :id")
+    suspend fun archiveMeCurrentItem(id: Long, archivedAtMillis: Long)
+
+    @Query("DELETE FROM me_current_items WHERE id = :id")
+    suspend fun deleteMeCurrentItem(id: Long)
+
+    @Query("DELETE FROM me_achieved_items WHERE id = :id")
+    suspend fun deleteMeAchievedItem(id: Long)
+
+    @Query("UPDATE me_future_letters SET openedAtMillis = :openedAtMillis WHERE id = :id")
+    suspend fun markFutureLetterOpened(id: Long, openedAtMillis: Long)
+
+    @Query("DELETE FROM me_future_letters WHERE id = :id")
+    suspend fun deleteMeFutureLetter(id: Long)
+
+    @Query("DELETE FROM me_vision")
+    suspend fun clearMeVision()
+
+    @Query("DELETE FROM me_current_items")
+    suspend fun clearMeCurrentItems()
+
+    @Query("DELETE FROM me_achieved_items")
+    suspend fun clearMeAchievedItems()
+
+    @Query("DELETE FROM me_future_letters")
+    suspend fun clearMeFutureLetters()
 }
