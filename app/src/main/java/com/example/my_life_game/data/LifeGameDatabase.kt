@@ -28,9 +28,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TaskCategoryEntity::class,
         TodoTaskEntity::class,
         HabitEntity::class,
-        HabitLogEntity::class
+        HabitLogEntity::class,
+        WimHofSessionEntity::class,
+        ColdShowerLogEntity::class
     ],
-    version = 9,
+    version = 12,
     exportSchema = false
 )
 abstract class LifeGameDatabase : RoomDatabase() {
@@ -137,6 +139,43 @@ abstract class LifeGameDatabase : RoomDatabase() {
                 )
             }
         }
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `wim_hof_sessions` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`date` TEXT NOT NULL, " +
+                        "`breathingSeconds` INTEGER NOT NULL, " +
+                        "`cyclesPlanned` INTEGER NOT NULL, " +
+                        "`cyclesCompleted` INTEGER NOT NULL, " +
+                        "`maxHoldSeconds` INTEGER NOT NULL, " +
+                        "`totalDurationSeconds` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `cold_shower_logs` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`date` TEXT NOT NULL, " +
+                        "`durationSeconds` INTEGER NOT NULL)"
+                )
+            }
+        }
+        private val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `goals` ADD COLUMN `sortOrder` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "UPDATE `goals` " +
+                        "SET `sortOrder` = (" +
+                        "SELECT COUNT(*) FROM `goals` g2 " +
+                        "WHERE g2.section = goals.section AND g2.id <= goals.id" +
+                        ") - 1"
+                )
+            }
+        }
+        private val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `goals` ADD COLUMN `previousSection` TEXT NOT NULL DEFAULT ''")
+            }
+        }
 
         @Volatile
         private var INSTANCE: LifeGameDatabase? = null
@@ -147,7 +186,18 @@ abstract class LifeGameDatabase : RoomDatabase() {
                     context.applicationContext,
                     LifeGameDatabase::class.java,
                     "life_game.db"
-                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                ).addMigrations(
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6,
+                    MIGRATION_6_7,
+                    MIGRATION_7_8,
+                    MIGRATION_8_9,
+                    MIGRATION_9_10,
+                    MIGRATION_10_11,
+                    MIGRATION_11_12
+                )
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

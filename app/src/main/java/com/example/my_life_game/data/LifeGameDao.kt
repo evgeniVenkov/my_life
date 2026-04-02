@@ -50,7 +50,7 @@ interface LifeGameDao {
     @Query("SELECT * FROM day_tasks ORDER BY startHour")
     fun observeTasks(): Flow<List<DayTaskEntity>>
 
-    @Query("SELECT * FROM goals ORDER BY section, id")
+    @Query("SELECT * FROM goals ORDER BY section, sortOrder, id")
     fun observeGoals(): Flow<List<GoalEntity>>
 
     @Query("SELECT * FROM questions ORDER BY id")
@@ -83,6 +83,12 @@ interface LifeGameDao {
     @Query("SELECT * FROM habit_logs ORDER BY doneDate DESC, id DESC")
     fun observeHabitLogs(): Flow<List<HabitLogEntity>>
 
+    @Query("SELECT * FROM wim_hof_sessions ORDER BY date DESC, id DESC")
+    fun observeWimHofSessions(): Flow<List<WimHofSessionEntity>>
+
+    @Query("SELECT * FROM cold_shower_logs ORDER BY date DESC, id DESC")
+    fun observeColdShowerLogs(): Flow<List<ColdShowerLogEntity>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMonth(month: MonthEntity)
 
@@ -113,6 +119,9 @@ interface LifeGameDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertGoal(row: GoalEntity)
 
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM goals WHERE section = :section")
+    suspend fun getMaxGoalSortOrder(section: String): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertQuestion(row: QuestionEntity)
 
@@ -142,6 +151,12 @@ interface LifeGameDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertHabitLog(row: HabitLogEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWimHofSession(row: WimHofSessionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertColdShowerLog(row: ColdShowerLogEntity)
 
     @Query("DELETE FROM main_rows WHERE id = :id")
     suspend fun deleteMainRow(id: Long)
@@ -230,6 +245,9 @@ interface LifeGameDao {
     @Query("DELETE FROM goals")
     suspend fun clearGoals()
 
+    @Query("DELETE FROM goals WHERE id = :id")
+    suspend fun deleteGoal(id: Long)
+
     @Query("DELETE FROM questions")
     suspend fun clearQuestions()
 
@@ -313,4 +331,10 @@ interface LifeGameDao {
 
     @Query("DELETE FROM habit_logs")
     suspend fun clearHabitLogs()
+
+    @Query("DELETE FROM wim_hof_sessions")
+    suspend fun clearWimHofSessions()
+
+    @Query("DELETE FROM cold_shower_logs")
+    suspend fun clearColdShowerLogs()
 }

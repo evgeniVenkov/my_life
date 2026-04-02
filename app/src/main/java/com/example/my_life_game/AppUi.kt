@@ -8,6 +8,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,8 +25,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Flag
@@ -39,7 +42,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -84,7 +86,8 @@ enum class BottomTab(val title: String) {
     HOME("Основное"),
     FINANCE("Финансы"),
     TASKS("Задачи"),
-    GOALS("Цели"),
+    WIM_HOF("Вим Хоф"),
+    GOALS("Мечты и цели"),
     ME("Я"),
     TOOLS("Сервис")
 }
@@ -187,26 +190,7 @@ fun LifeGameApp(viewModel: LifeGameViewModel) {
     Scaffold(
         snackbarHost = { SnackbarHost(host) },
         containerColor = Color(0xFF111111),
-        bottomBar = { BottomMenu(tab) { tab = it } },
-        floatingActionButton = {
-            if (tab != BottomTab.HOME && tab != BottomTab.FINANCE) {
-                FloatingActionButton(
-                    onClick = {
-                        when (tab) {
-                            BottomTab.HOME -> {}
-                            BottomTab.FINANCE -> {}
-                            BottomTab.TASKS -> viewModel.addTask()
-                            BottomTab.GOALS -> viewModel.addGoal("Желания", "Новая цель")
-                            BottomTab.ME -> viewModel.addTrait("Сейчас")
-                            BottomTab.TOOLS -> {}
-                        }
-                    },
-                    containerColor = Color(0xFF1DB954)
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = "add", tint = Color.Black)
-                }
-            }
-        }
+        bottomBar = { BottomMenu(tab) { tab = it } }
     ) { p ->
         Column(
             Modifier
@@ -279,6 +263,7 @@ fun LifeGameApp(viewModel: LifeGameViewModel) {
                     }
                 }
                 BottomTab.TASKS -> TasksScreen(state, viewModel)
+                BottomTab.WIM_HOF -> WimHofScreen(state, viewModel)
                 BottomTab.GOALS -> GoalsScreen(state, viewModel)
                 BottomTab.ME -> MeScreen(state, viewModel)
                 BottomTab.TOOLS -> ToolsScreen(importLauncher::launch, exportLauncher::launch, permissionLauncher::launch)
@@ -304,6 +289,7 @@ private fun BottomMenu(current: BottomTab, onSelect: (BottomTab) -> Unit) {
                             BottomTab.HOME -> Icons.Default.Home
                             BottomTab.FINANCE -> Icons.Default.Savings
                             BottomTab.TASKS -> Icons.Default.Task
+                            BottomTab.WIM_HOF -> Icons.Default.Task
                             BottomTab.GOALS -> Icons.Default.Flag
                             BottomTab.ME -> Icons.Default.Person
                             BottomTab.TOOLS -> Icons.Default.Build
@@ -1582,9 +1568,334 @@ private fun TasksScreen(state: UiState, vm: LifeGameViewModel) {
     TasksModernScreenV2(state = state, vm = vm)
 }
 
+private enum class DreamsTab(val title: String) {
+    GOALS("Цели"),
+    WISHES("Желания")
+}
+
+private data class GoalGroupDef(
+    val section: String,
+    val title: String
+)
+
+private val goalGroups = listOf(
+    GoalGroupDef(LifeGameViewModel.GOAL_SECTION_SMALL, "Мелкие цели"),
+    GoalGroupDef(LifeGameViewModel.GOAL_SECTION_MONTH, "Цели на этот месяц"),
+    GoalGroupDef(LifeGameViewModel.GOAL_SECTION_GLOBAL, "Глобальные цели")
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GoalsScreen(state: UiState, vm: LifeGameViewModel) {
-    LazyColumn { items(state.goals) { g: GoalEntity -> Text(g.text, color = Color.White) } }
+    var tab by rememberSaveable { mutableStateOf(DreamsTab.GOALS) }
+    var selectedGoalSection by rememberSaveable { mutableStateOf(LifeGameViewModel.GOAL_SECTION_MONTH) }
+    var newGoalText by rememberSaveable { mutableStateOf("") }
+    var newGoalReward by rememberSaveable { mutableStateOf("") }
+    var selectedWishId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var rewardMenuExpanded by rememberSaveable { mutableStateOf(false) }
+    var newWishText by rememberSaveable { mutableStateOf("") }
+    val scroll = rememberScrollState()
+
+    val normalizedGoals = state.goals.map { goal ->
+        goal.copy(section = normalizeGoalSection(goal.section))
+    }
+    val wishes = normalizedGoals
+        .filter { it.section == LifeGameViewModel.GOAL_SECTION_WISH }
+        .sortedBy { it.sortOrder }
+    val wishOptions = wishes.filter { !it.done }
+    val selectedWish = wishOptions.firstOrNull { it.id == selectedWishId }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(scroll),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DreamsTab.entries.forEach { mode ->
+                Button(
+                    onClick = { tab = mode },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = if (tab == mode) Color(0xFF1DB954) else Color(0xFF2A2A2A),
+                        contentColor = if (tab == mode) Color.Black else Color.White
+                    )
+                ) { Text(mode.title) }
+            }
+        }
+
+        if (tab == DreamsTab.GOALS) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Новая цель", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        goalGroups.forEach { group ->
+                            TextButton(onClick = { selectedGoalSection = group.section }) {
+                                Text(
+                                    text = group.title,
+                                    color = if (selectedGoalSection == group.section) Color(0xFF1DB954) else Color(0xFFBDBDBD)
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = newGoalText,
+                        onValueChange = { newGoalText = it },
+                        label = { Text("Текст цели") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newGoalReward,
+                        onValueChange = { newGoalReward = it },
+                        label = { Text("Награда (опционально)") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    ExposedDropdownMenuBox(
+                        expanded = rewardMenuExpanded,
+                        onExpandedChange = { rewardMenuExpanded = it }
+                    ) {
+                        OutlinedTextField(
+                            value = selectedWish?.text ?: "Выбрать награду из желаний",
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Из желаний (опционально)") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = rewardMenuExpanded) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(expanded = rewardMenuExpanded, onDismissRequest = { rewardMenuExpanded = false }) {
+                            if (wishOptions.isEmpty()) {
+                                DropdownMenuItem(text = { Text("Нет доступных желаний") }, onClick = { rewardMenuExpanded = false })
+                            } else {
+                                wishOptions.forEach { wish ->
+                                    DropdownMenuItem(
+                                        text = { Text(wish.text) },
+                                        onClick = {
+                                            selectedWishId = wish.id
+                                            newGoalReward = wish.text
+                                            rewardMenuExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Button(
+                        enabled = newGoalText.isNotBlank(),
+                        onClick = {
+                            vm.addGoal(
+                                section = selectedGoalSection,
+                                text = newGoalText,
+                                reward = newGoalReward
+                            )
+                            newGoalText = ""
+                            newGoalReward = ""
+                            selectedWishId = null
+                            rewardMenuExpanded = false
+                        }
+                    ) { Text("Добавить цель") }
+                }
+            }
+
+            goalGroups.forEach { group ->
+                val groupGoals = normalizedGoals
+                    .filter { it.section == group.section }
+                    .sortedWith(compareBy<GoalEntity> { it.sortOrder }.thenBy { it.id })
+                GoalGroupBlock(
+                    title = group.title,
+                    section = group.section,
+                    goals = groupGoals,
+                    onToggleDone = { goal, done ->
+                        vm.saveGoal(goal.copy(done = done, section = group.section))
+                    },
+                    onDelete = vm::deleteGoal,
+                    onReorder = vm::reorderGoalsInSection,
+                    onMoveToMonth = vm::moveGoalToSection,
+                    onMoveBackFromMonth = vm::moveGoalBackFromMonth
+                )
+            }
+        } else {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Новое желание", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(
+                        value = newWishText,
+                        onValueChange = { newWishText = it },
+                        label = { Text("Моё желание") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        enabled = newWishText.isNotBlank(),
+                        onClick = {
+                            vm.addGoal(LifeGameViewModel.GOAL_SECTION_WISH, newWishText)
+                            newWishText = ""
+                        }
+                    ) { Text("Добавить желание") }
+                }
+            }
+
+            if (wishes.isEmpty()) {
+                Text("Желаний пока нет", color = Color(0xFFBDBDBD))
+            } else {
+                wishes.forEach { wish ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Checkbox(
+                                checked = wish.done,
+                                onCheckedChange = { done ->
+                                    vm.saveGoal(wish.copy(done = done, section = LifeGameViewModel.GOAL_SECTION_WISH))
+                                }
+                            )
+                            Text(
+                                text = wish.text,
+                                color = if (wish.done) Color(0xFF8F8F8F) else Color.White,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { vm.deleteGoal(wish.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "delete wish", tint = Color(0xFFE04B4B))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoalGroupBlock(
+    title: String,
+    section: String,
+    goals: List<GoalEntity>,
+    onToggleDone: (GoalEntity, Boolean) -> Unit,
+    onDelete: (Long) -> Unit,
+    onReorder: (String, List<Long>) -> Unit,
+    onMoveToMonth: (Long, String) -> Unit,
+    onMoveBackFromMonth: (Long) -> Unit
+) {
+    var orderedIds by remember(goals) { mutableStateOf(goals.map { it.id }) }
+    val goalById = remember(goals) { goals.associateBy { it.id } }
+    val orderedGoals = orderedIds.mapNotNull { goalById[it] }
+    val originalIds = remember(goals) { goals.map { it.id } }
+
+    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, color = Color.White, style = MaterialTheme.typography.titleMedium)
+            if (orderedGoals.isEmpty()) {
+                Text("Пока пусто", color = Color(0xFFBDBDBD))
+            } else {
+                orderedGoals.forEach { goal ->
+                    var dragAccumulator by remember(goal.id) { mutableStateOf(0f) }
+                    val dragState = rememberDraggableState { delta ->
+                        dragAccumulator += delta
+                        val currentIndex = orderedIds.indexOf(goal.id)
+                        if (currentIndex < 0) return@rememberDraggableState
+                        if (dragAccumulator > 36f && currentIndex < orderedIds.lastIndex) {
+                            orderedIds = swapIds(orderedIds, currentIndex, currentIndex + 1)
+                            dragAccumulator = 0f
+                        } else if (dragAccumulator < -36f && currentIndex > 0) {
+                            orderedIds = swapIds(orderedIds, currentIndex, currentIndex - 1)
+                            dragAccumulator = 0f
+                        }
+                    }
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF232323)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Checkbox(checked = goal.done, onCheckedChange = { done -> onToggleDone(goal, done) })
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = goal.text,
+                                    color = if (goal.done) Color(0xFF8F8F8F) else Color.White
+                                )
+                                if (goal.reward.isNotBlank()) {
+                                    Text("Награда: ${goal.reward}", color = Color(0xFF1DB954), fontSize = 12.sp)
+                                }
+                                Text("Тяни за значок справа", color = Color(0xFF8F8F8F), fontSize = 11.sp)
+                            }
+                            Text(
+                                text = "\u2630",
+                                color = Color(0xFFBDBDBD),
+                                fontSize = 18.sp,
+                                modifier = Modifier
+                                    .draggable(
+                                        state = dragState,
+                                        orientation = Orientation.Vertical,
+                                        onDragStopped = {
+                                            if (orderedIds != originalIds) onReorder(section, orderedIds)
+                                            dragAccumulator = 0f
+                                        }
+                                    )
+                                    .padding(horizontal = 4.dp)
+                            )
+                            if (section != LifeGameViewModel.GOAL_SECTION_MONTH && section != LifeGameViewModel.GOAL_SECTION_WISH) {
+                                Text(
+                                    text = "В месяц",
+                                    color = Color(0xFF1DB954),
+                                    fontSize = 10.sp,
+                                    modifier = Modifier
+                                        .clickable { onMoveToMonth(goal.id, LifeGameViewModel.GOAL_SECTION_MONTH) }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
+                            }
+                            if (section == LifeGameViewModel.GOAL_SECTION_MONTH) {
+                                Text(
+                                    text = "Назад",
+                                    color = Color(0xFF57C7FF),
+                                    fontSize = 10.sp,
+                                    modifier = Modifier
+                                        .clickable { onMoveBackFromMonth(goal.id) }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
+                            }
+                            IconButton(onClick = { onDelete(goal.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "delete goal", tint = Color(0xFFE04B4B))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun swapIds(ids: List<Long>, from: Int, to: Int): List<Long> {
+    if (from == to || from !in ids.indices || to !in ids.indices) return ids
+    val mutable = ids.toMutableList()
+    val item = mutable.removeAt(from)
+    mutable.add(to, item)
+    return mutable
+}
+
+private fun normalizeGoalSection(section: String): String {
+    val key = section.trim().lowercase(Locale.getDefault())
+    return when {
+        "жел" in key || "wish" in key -> LifeGameViewModel.GOAL_SECTION_WISH
+        "мел" in key || "small" in key -> LifeGameViewModel.GOAL_SECTION_SMALL
+        "месяц" in key || "month" in key -> LifeGameViewModel.GOAL_SECTION_MONTH
+        "глоб" in key || "global" in key -> LifeGameViewModel.GOAL_SECTION_GLOBAL
+        key.isBlank() -> LifeGameViewModel.GOAL_SECTION_GLOBAL
+        else -> LifeGameViewModel.GOAL_SECTION_GLOBAL
+    }
+}
+
+private fun goalSectionTitle(section: String): String = when (section) {
+    LifeGameViewModel.GOAL_SECTION_SMALL -> "мелкие"
+    LifeGameViewModel.GOAL_SECTION_MONTH -> "на этот месяц"
+    LifeGameViewModel.GOAL_SECTION_GLOBAL -> "глобальные"
+    LifeGameViewModel.GOAL_SECTION_WISH -> "желания"
+    else -> "глобальные"
 }
 
 @Composable

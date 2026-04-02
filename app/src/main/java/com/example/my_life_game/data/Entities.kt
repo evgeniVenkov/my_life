@@ -101,10 +101,12 @@ data class DayTaskEntity(
 data class GoalEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val section: String,
+    val previousSection: String = "",
     val text: String,
     val done: Boolean = false,
     val reward: String = "",
-    val note: String = ""
+    val note: String = "",
+    val sortOrder: Int = 0
 )
 
 @Entity(tableName = "questions")
@@ -201,4 +203,22 @@ data class HabitLogEntity(
     val habitId: Long,
     val doneDate: String,
     val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "wim_hof_sessions")
+data class WimHofSessionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val date: String,
+    val breathingSeconds: Int,
+    val cyclesPlanned: Int,
+    val cyclesCompleted: Int,
+    val maxHoldSeconds: Int,
+    val totalDurationSeconds: Int
+)
+
+@Entity(tableName = "cold_shower_logs")
+data class ColdShowerLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val date: String,
+    val durationSeconds: Int
 )
