@@ -210,6 +210,24 @@ data class HabitLogEntity(
     val createdAtMillis: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "time_entries")
+data class TimeEntryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val date: String,
+    val startMinute: Int,
+    val endMinute: Int,
+    val activity: String,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "time_day_info")
+data class TimeDayInfoEntity(
+    @PrimaryKey val date: String,
+    val wakeUpMinute: Int? = null,
+    val sleepMinute: Int? = null,
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
 @Entity(tableName = "wim_hof_sessions")
 data class WimHofSessionEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -227,6 +245,21 @@ data class ColdShowerLogEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val date: String,
     val durationSeconds: Int
+)
+
+@Entity(tableName = "achievements")
+data class AchievementEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val description: String = "",
+    val iconEmoji: String = "🏆",
+    val iconUri: String = "",
+    val frameStyle: String = "BRONZE",
+    val trackedHabitId: Long? = null,
+    val targetDays: Int = 0,
+    val trackedSavingsTarget: Double = 0.0,
+    val achievedAtMillis: Long? = null,
+    val createdAtMillis: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "me_vision")

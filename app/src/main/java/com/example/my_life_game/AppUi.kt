@@ -33,10 +33,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Savings
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Task
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -93,7 +95,9 @@ enum class BottomTab(val title: String) {
     HOME("Основное"),
     FINANCE("Финансы"),
     TASKS("Задачи"),
+    TIME("Время"),
     WIM_HOF("Вим Хоф"),
+    ACHIEVEMENTS("Достижения"),
     GOALS("Мечты и цели"),
     ME("Я"),
     TOOLS("Сервис")
@@ -192,6 +196,12 @@ fun LifeGameApp(viewModel: LifeGameViewModel) {
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     ) { uri: Uri? -> if (uri != null) viewModel.exportExcel(ctx, uri) }
+    val importBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) viewModel.importDatabaseBackup(ctx, uri)
+    }
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri: Uri? -> if (uri != null) viewModel.exportDatabaseBackup(ctx, uri) }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     LaunchedEffect(state.message) {
@@ -206,6 +216,9 @@ fun LifeGameApp(viewModel: LifeGameViewModel) {
             editingIncomeId = null
             editingExpenseId = null
         }
+    }
+    LaunchedEffect(Unit) {
+        viewModel.ensureDailyTimePrompt()
     }
 
     Scaffold(
@@ -296,8 +309,14 @@ fun LifeGameApp(viewModel: LifeGameViewModel) {
                 BottomTab.TASKS -> TabScreenShell("Задачи", "План, фокус и ритм дня") {
                     TasksScreen(state, viewModel)
                 }
+                BottomTab.TIME -> TabScreenShell("Время", "Чем занимаешься и сколько часов уходит") {
+                    TimeScreen(state, viewModel)
+                }
                 BottomTab.WIM_HOF -> TabScreenShell("Вим Хоф", "Дыхание и холод для энергии") {
                     WimHofScreen(state, viewModel)
+                }
+                BottomTab.ACHIEVEMENTS -> TabScreenShell("Достижения", "Победы, прогресс и личные рекорды") {
+                    AchievementsScreen(state, viewModel)
                 }
                 BottomTab.GOALS -> TabScreenShell("Мечты и цели", "Двигаемся от желания к результату") {
                     GoalsScreen(state, viewModel)
@@ -306,10 +325,32 @@ fun LifeGameApp(viewModel: LifeGameViewModel) {
                     MeScreen(state, viewModel)
                 }
                 BottomTab.TOOLS -> TabScreenShell("Сервис", "Импорт, экспорт и доступы") {
-                    ToolsScreen(importLauncher::launch, exportLauncher::launch, permissionLauncher::launch)
+                    ToolsScreen(
+                        onImport = importLauncher::launch,
+                        onExport = exportLauncher::launch,
+                        onImportBackup = importBackupLauncher::launch,
+                        onExportBackup = exportBackupLauncher::launch,
+                        onPermission = permissionLauncher::launch
+                    )
                 }
             }
         }
+    }
+
+    val dailyPrompt = state.dailyTimePrompt
+    if (dailyPrompt != null) {
+        DailyTimePromptDialog(
+            prompt = dailyPrompt,
+            onDismiss = { viewModel.dismissDailyTimePrompt() },
+            onSubmit = { wakeUpTodayMinute, sleepYesterdayMinute, gapDrafts ->
+                viewModel.submitDailyTimePrompt(
+                    wakeUpTodayMinute = wakeUpTodayMinute,
+                    sleepYesterdayMinute = sleepYesterdayMinute,
+                    gapDrafts = gapDrafts
+                )
+                viewModel.dismissDailyTimePrompt()
+            }
+        )
     }
 }
 
@@ -344,7 +385,9 @@ private fun BottomMenu(current: BottomTab, onSelect: (BottomTab) -> Unit) {
                                 BottomTab.HOME -> Icons.Default.Home
                                 BottomTab.FINANCE -> Icons.Default.Savings
                                 BottomTab.TASKS -> Icons.Default.Task
+                                BottomTab.TIME -> Icons.Default.Schedule
                                 BottomTab.WIM_HOF -> Icons.Default.Task
+                                BottomTab.ACHIEVEMENTS -> Icons.Default.EmojiEvents
                                 BottomTab.GOALS -> Icons.Default.Flag
                                 BottomTab.ME -> Icons.Default.Person
                                 BottomTab.TOOLS -> Icons.Default.Build
@@ -363,6 +406,7 @@ private fun BottomMenu(current: BottomTab, onSelect: (BottomTab) -> Unit) {
             }
         }
     }
+
 }
 
 @Composable
@@ -2280,10 +2324,22 @@ private fun MeScreen(state: UiState, vm: LifeGameViewModel) {
 }
 
 @Composable
-private fun ToolsScreen(onImport: (Array<String>) -> Unit, onExport: (String) -> Unit, onPermission: (String) -> Unit) {
+private fun ToolsScreen(
+    onImport: (Array<String>) -> Unit,
+    onExport: (String) -> Unit,
+    onImportBackup: (Array<String>) -> Unit,
+    onExportBackup: (String) -> Unit,
+    onPermission: (String) -> Unit
+) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Button(onClick = { onImport(arrayOf("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) }) { Text("Импорт Excel") }
         Button(onClick = { onExport("моя-игра-в-жизнь-${LocalDate.now()}.xlsx") }) { Text("Экспорт Excel") }
+        Button(onClick = { onExportBackup("my-life-game-backup-${LocalDate.now()}.zip") }) { Text("Экспорт бэкапа БД") }
+        Button(onClick = { onImportBackup(arrayOf("application/zip", "application/octet-stream", "*/*")) }) { Text("Импорт бэкапа БД") }
+        Text(
+            "После импорта бэкапа приложение перезапустится, это нормально.",
+            color = Color(0xFFBDBDBD)
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Button(onClick = { onPermission(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Разрешить уведомления") }
         }

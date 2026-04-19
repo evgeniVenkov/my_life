@@ -29,14 +29,17 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TodoTaskEntity::class,
         HabitEntity::class,
         HabitLogEntity::class,
+        TimeEntryEntity::class,
+        TimeDayInfoEntity::class,
         WimHofSessionEntity::class,
         ColdShowerLogEntity::class,
+        AchievementEntity::class,
         MeVisionEntity::class,
         MeCurrentItemEntity::class,
         MeAchievedItemEntity::class,
         MeFutureLetterEntity::class
     ],
-    version = 14,
+    version = 18,
     exportSchema = false
 )
 abstract class LifeGameDatabase : RoomDatabase() {
@@ -221,9 +224,63 @@ abstract class LifeGameDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE `wim_hof_sessions` ADD COLUMN `holdDurationsCsv` TEXT NOT NULL DEFAULT ''")
             }
         }
+        private val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `achievements` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`title` TEXT NOT NULL, " +
+                        "`description` TEXT NOT NULL, " +
+                        "`iconEmoji` TEXT NOT NULL, " +
+                        "`trackedHabitId` INTEGER, " +
+                        "`targetDays` INTEGER NOT NULL, " +
+                        "`achievedAtMillis` INTEGER, " +
+                        "`createdAtMillis` INTEGER NOT NULL)"
+                )
+            }
+        }
+        private val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `achievements` ADD COLUMN `iconUri` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `achievements` ADD COLUMN `frameStyle` TEXT NOT NULL DEFAULT 'BRONZE'")
+            }
+        }
+        private val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `time_entries` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`date` TEXT NOT NULL, " +
+                        "`startMinute` INTEGER NOT NULL, " +
+                        "`endMinute` INTEGER NOT NULL, " +
+                        "`activity` TEXT NOT NULL, " +
+                        "`createdAtMillis` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `time_day_info` (" +
+                        "`date` TEXT NOT NULL, " +
+                        "`wakeUpMinute` INTEGER, " +
+                        "`sleepMinute` INTEGER, " +
+                        "`updatedAtMillis` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`date`))"
+                )
+            }
+        }
+        private val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `achievements` ADD COLUMN `trackedSavingsTarget` REAL NOT NULL DEFAULT 0")
+            }
+        }
 
         @Volatile
         private var INSTANCE: LifeGameDatabase? = null
+
+        fun reset() {
+            synchronized(this) {
+                INSTANCE?.close()
+                INSTANCE = null
+            }
+        }
 
         fun get(context: Context): LifeGameDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -243,7 +300,11 @@ abstract class LifeGameDatabase : RoomDatabase() {
                     MIGRATION_10_11,
                     MIGRATION_11_12,
                     MIGRATION_12_13,
-                    MIGRATION_13_14
+                    MIGRATION_13_14,
+                    MIGRATION_14_15,
+                    MIGRATION_15_16,
+                    MIGRATION_16_17,
+                    MIGRATION_17_18
                 )
                     .fallbackToDestructiveMigration()
                     .build()

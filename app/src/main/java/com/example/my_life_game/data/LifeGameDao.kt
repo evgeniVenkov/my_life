@@ -92,11 +92,20 @@ interface LifeGameDao {
     @Query("SELECT * FROM habit_logs ORDER BY doneDate DESC, id DESC")
     fun observeHabitLogs(): Flow<List<HabitLogEntity>>
 
+    @Query("SELECT * FROM time_entries ORDER BY date DESC, startMinute ASC, endMinute ASC, id ASC")
+    fun observeTimeEntries(): Flow<List<TimeEntryEntity>>
+
+    @Query("SELECT * FROM time_day_info ORDER BY date DESC")
+    fun observeTimeDayInfo(): Flow<List<TimeDayInfoEntity>>
+
     @Query("SELECT * FROM wim_hof_sessions ORDER BY date DESC, id DESC")
     fun observeWimHofSessions(): Flow<List<WimHofSessionEntity>>
 
     @Query("SELECT * FROM cold_shower_logs ORDER BY date DESC, id DESC")
     fun observeColdShowerLogs(): Flow<List<ColdShowerLogEntity>>
+
+    @Query("SELECT * FROM achievements ORDER BY CASE WHEN achievedAtMillis IS NULL THEN 1 ELSE 0 END, achievedAtMillis DESC, createdAtMillis DESC, id DESC")
+    fun observeAchievements(): Flow<List<AchievementEntity>>
 
     @Query("SELECT * FROM me_vision WHERE id = 1")
     fun observeMeVision(): Flow<MeVisionEntity?>
@@ -177,10 +186,19 @@ interface LifeGameDao {
     suspend fun upsertHabitLog(row: HabitLogEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTimeEntry(row: TimeEntryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTimeDayInfo(row: TimeDayInfoEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWimHofSession(row: WimHofSessionEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertColdShowerLog(row: ColdShowerLogEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAchievement(row: AchievementEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMeVision(row: MeVisionEntity)
@@ -323,6 +341,15 @@ interface LifeGameDao {
     @Query("DELETE FROM habits WHERE id = :id")
     suspend fun deleteHabit(id: Long)
 
+    @Query("UPDATE achievements SET trackedHabitId = NULL, targetDays = 0 WHERE trackedHabitId = :habitId")
+    suspend fun detachAchievementsFromHabit(habitId: Long)
+
+    @Query("DELETE FROM achievements WHERE id = :id")
+    suspend fun deleteAchievement(id: Long)
+
+    @Query("DELETE FROM time_entries WHERE id = :id")
+    suspend fun deleteTimeEntry(id: Long)
+
     @Query("DELETE FROM habit_logs WHERE id = :id")
     suspend fun deleteHabitLog(id: Long)
 
@@ -343,6 +370,12 @@ interface LifeGameDao {
 
     @Query("SELECT * FROM habit_logs WHERE doneDate = :doneDate")
     suspend fun getHabitLogsByDate(doneDate: String): List<HabitLogEntity>
+
+    @Query("SELECT * FROM time_entries WHERE date = :date ORDER BY startMinute ASC, endMinute ASC, id ASC")
+    suspend fun getTimeEntriesByDate(date: String): List<TimeEntryEntity>
+
+    @Query("SELECT * FROM time_day_info WHERE date = :date LIMIT 1")
+    suspend fun getTimeDayInfo(date: String): TimeDayInfoEntity?
 
     @Query("UPDATE todo_tasks SET reminderSentForDeadlineMillis = :deadlineMillis WHERE id = :id")
     suspend fun markTodoReminderSent(id: Long, deadlineMillis: Long)
@@ -373,6 +406,15 @@ interface LifeGameDao {
 
     @Query("DELETE FROM cold_shower_logs")
     suspend fun clearColdShowerLogs()
+
+    @Query("DELETE FROM achievements")
+    suspend fun clearAchievements()
+
+    @Query("DELETE FROM time_entries")
+    suspend fun clearTimeEntries()
+
+    @Query("DELETE FROM time_day_info")
+    suspend fun clearTimeDayInfo()
 
     @Query("UPDATE me_current_items SET isActive = 0, archivedAtMillis = :archivedAtMillis WHERE id = :id")
     suspend fun archiveMeCurrentItem(id: Long, archivedAtMillis: Long)

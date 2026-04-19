@@ -92,6 +92,10 @@ fun TasksModernScreenV2(state: UiState, vm: LifeGameViewModel) {
     var showCharts by rememberSaveable { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<TodoTaskEntity?>(null) }
     var editingHabit by remember { mutableStateOf<HabitEntity?>(null) }
+    var confirmAddTimeTask by remember { mutableStateOf<TodoTaskEntity?>(null) }
+    var pickTimeRangeTask by remember { mutableStateOf<TodoTaskEntity?>(null) }
+    var completionStartMinute by rememberSaveable { mutableStateOf(9 * 60) }
+    var completionEndMinute by rememberSaveable { mutableStateOf(10 * 60) }
 
     val todayOpenTasks = remember(state.todoTasks, today) {
         state.todoTasks.filter { task ->
@@ -99,6 +103,19 @@ fun TasksModernScreenV2(state: UiState, vm: LifeGameViewModel) {
             val deadline = task.deadlineAtMillis ?: return@filter false
             val day = Instant.ofEpochMilli(deadline).atZone(ZoneId.systemDefault()).toLocalDate()
             day == today
+        }
+    }
+
+    val onTaskToggle: (TodoTaskEntity, Boolean) -> Unit = { task, done ->
+        if (!done) {
+            vm.toggleTodoDone(task.id, false)
+        } else {
+            vm.toggleTodoDone(task.id, true)
+            val now = LocalDateTime.now()
+            val end = (now.hour * 60 + now.minute).coerceIn(1, 1440)
+            completionEndMinute = end
+            completionStartMinute = (end - 60).coerceAtLeast(0)
+            confirmAddTimeTask = task
         }
     }
 
@@ -162,7 +179,7 @@ fun TasksModernScreenV2(state: UiState, vm: LifeGameViewModel) {
             onCategoryFilterChange = { categoryFilterId = it },
             onBack = { tasksWindow = TasksWindowV2.TASKS },
             onEdit = { editingTask = it },
-            onToggle = { task, done -> vm.toggleTodoDone(task.id, done) },
+            onToggle = onTaskToggle,
             onDelete = { task -> vm.deleteTodoTask(task.id) }
         )
     } else if (tasksWindow == TasksWindowV2.TASKS) {
@@ -219,7 +236,7 @@ fun TasksModernScreenV2(state: UiState, vm: LifeGameViewModel) {
                     task = task,
                     categoryName = cat?.name.orEmpty(),
                     categoryColor = cat?.colorHex.orEmpty(),
-                    onToggle = { vm.toggleTodoDone(task.id, it) },
+                    onToggle = { onTaskToggle(task, it) },
                     onEdit = { editingTask = task },
                     onDelete = { vm.deleteTodoTask(task.id) }
                 )
@@ -295,6 +312,41 @@ fun TasksModernScreenV2(state: UiState, vm: LifeGameViewModel) {
             text = { ProgressChartsCanvas(state.todoTasks, state.habitLogs) },
             confirmButton = { TextButton(onClick = { showCharts = false }) { Text("Закрыть") } },
             dismissButton = {}
+        )
+    }
+
+    confirmAddTimeTask?.let { task ->
+        AlertDialog(
+            onDismissRequest = { confirmAddTimeTask = null },
+            title = { Text("Добавить во вкладку Время?") },
+            text = { Text("Задача «${task.title}» выполнена. Добавить запись о выполнении во вкладку Время?") },
+            confirmButton = {
+                Button(onClick = {
+                    pickTimeRangeTask = task
+                    confirmAddTimeTask = null
+                }) { Text("Да") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmAddTimeTask = null }) { Text("Нет") }
+            }
+        )
+    }
+
+    pickTimeRangeTask?.let { task ->
+        TaskCompletionTimeRangeDialog(
+            task = task,
+            initialStartMinute = completionStartMinute,
+            initialEndMinute = completionEndMinute,
+            onDismiss = { pickTimeRangeTask = null },
+            onConfirm = { start, end ->
+                vm.addTimeEntry(
+                    date = LocalDate.now().toString(),
+                    startMinute = start,
+                    endMinute = end,
+                    activity = "Задача: ${task.title}"
+                )
+                pickTimeRangeTask = null
+            }
         )
     }
 }
@@ -918,3 +970,90 @@ private fun startOfWeek(date: LocalDate): LocalDate = date.minusDays((date.dayOf
 private fun calculateHabitStreak(habitId: Long, logs: List<HabitLogEntity>): Int { val done = logs.filter { it.habitId == habitId }.mapNotNull { runCatching { LocalDate.parse(it.doneDate) }.getOrNull() }.toSet(); var d = LocalDate.now(); var s = 0; while (d in done) { s++; d = d.minusDays(1) }; return s }
 private fun habitFrequencyLabel(habit: HabitEntity): String = when (habit.frequencyType) { LifeGameViewModel.HABIT_DAILY -> "Каждый день"; LifeGameViewModel.HABIT_WEEKLY -> "По дням: " + habit.daysOfWeekCsv; LifeGameViewModel.HABIT_INTERVAL -> "Каждые ${habit.intervalDays} дн."; else -> "Каждый день" }
 private fun parseColorOrDefault(hex: String): Color = runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(Color(0xFF1DB954))
+
+@Composable
+private fun TaskCompletionTimeRangeDialog(
+    task: TodoTaskEntity,
+    initialStartMinute: Int,
+    initialEndMinute: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int, Int) -> Unit
+) {
+    val context = LocalContext.current
+    var startMinute by rememberSaveable(task.id, initialStartMinute, initialEndMinute) {
+        mutableStateOf(initialStartMinute.coerceIn(0, 1439))
+    }
+    var endMinute by rememberSaveable(task.id, initialStartMinute, initialEndMinute) {
+        mutableStateOf(initialEndMinute.coerceIn(1, 1440))
+    }
+    var inputError by rememberSaveable(task.id, initialStartMinute, initialEndMinute) { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Какой промежуток добавить?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Задача: ${task.title}", color = Color(0xFFD0D0D0))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            val initialHour = (startMinute / 60).coerceIn(0, 23)
+                            val initialMinute = (startMinute % 60).coerceIn(0, 59)
+                            TimePickerDialog(
+                                context,
+                                { _, hourOfDay, minute -> startMinute = hourOfDay * 60 + minute },
+                                initialHour,
+                                initialMinute,
+                                true
+                            ).show()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("С: ${formatMinuteTasks(startMinute)}")
+                    }
+                    Button(
+                        onClick = {
+                            val safeEnd = endMinute.coerceAtMost(1439)
+                            val initialHour = (safeEnd / 60).coerceIn(0, 23)
+                            val initialMinute = (safeEnd % 60).coerceIn(0, 59)
+                            TimePickerDialog(
+                                context,
+                                { _, hourOfDay, minute -> endMinute = (hourOfDay * 60 + minute).coerceAtLeast(1) },
+                                initialHour,
+                                initialMinute,
+                                true
+                            ).show()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("По: ${formatMinuteTasks(endMinute)}")
+                    }
+                }
+                if (inputError.isNotBlank()) {
+                    Text(inputError, color = Color(0xFFE57373))
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                if (endMinute <= startMinute) {
+                    inputError = "Время «По» должно быть позже «С»"
+                    return@Button
+                }
+                inputError = ""
+                onConfirm(startMinute, endMinute)
+            }) { Text("Добавить") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
+        }
+    )
+}
+
+private fun formatMinuteTasks(minute: Int): String {
+    if (minute >= 1440) return "24:00"
+    val safe = minute.coerceIn(0, 1439)
+    val h = safe / 60
+    val m = safe % 60
+    return "%02d:%02d".format(h, m)
+}

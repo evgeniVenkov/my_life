@@ -2,6 +2,8 @@
 
 import android.app.Application
 import android.content.Context
+import android.content.SharedPreferences
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
@@ -9,6 +11,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.my_life_game.data.DayTaskEntity
 import com.example.my_life_game.data.DebtEntity
+import com.example.my_life_game.data.AchievementEntity
 import com.example.my_life_game.data.CategoryEntity
 import com.example.my_life_game.data.ColdShowerLogEntity
 import com.example.my_life_game.data.ExpenseRowEntity
@@ -32,6 +35,8 @@ import com.example.my_life_game.data.ProjectTransactionEntity
 import com.example.my_life_game.data.QuestionEntity
 import com.example.my_life_game.data.SavingsByCategoryEntity
 import com.example.my_life_game.data.TaskCategoryEntity
+import com.example.my_life_game.data.TimeDayInfoEntity
+import com.example.my_life_game.data.TimeEntryEntity
 import com.example.my_life_game.data.TraitEntity
 import com.example.my_life_game.data.TodoTaskEntity
 import com.example.my_life_game.data.WimHofSessionEntity
@@ -44,6 +49,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -51,6 +59,10 @@ import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import kotlin.system.exitProcess
 
 data class UiState(
     val months: List<MonthEntity> = emptyList(),
@@ -78,14 +90,37 @@ data class UiState(
     val todoTasks: List<TodoTaskEntity> = emptyList(),
     val habits: List<HabitEntity> = emptyList(),
     val habitLogs: List<HabitLogEntity> = emptyList(),
+    val timeEntries: List<TimeEntryEntity> = emptyList(),
+    val timeDayInfo: List<TimeDayInfoEntity> = emptyList(),
     val wimHofSessions: List<WimHofSessionEntity> = emptyList(),
     val coldShowerLogs: List<ColdShowerLogEntity> = emptyList(),
+    val achievements: List<AchievementEntity> = emptyList(),
+    val dailyTimePrompt: DailyTimePrompt? = null,
     val taskStats: TaskStats = TaskStats(),
     val habitStats: HabitStats = HabitStats(),
     val totalSavings: Double = 0.0,
     val savingsByCategory: List<SavingsByCategoryEntity> = emptyList(),
     val categoryUsage: Map<String, Int> = emptyMap(),
     val message: String = ""
+)
+
+data class TimeGap(
+    val startMinute: Int,
+    val endMinute: Int
+)
+
+data class DailyTimePrompt(
+    val todayDate: String,
+    val yesterdayDate: String,
+    val wakeUpTodayMinute: Int?,
+    val sleepYesterdayMinute: Int?,
+    val yesterdayGaps: List<TimeGap>
+)
+
+data class TimeEntryDraft(
+    val startMinute: Int,
+    val endMinute: Int,
+    val activity: String
 )
 
 data class TaskStats(
@@ -107,8 +142,10 @@ data class HabitStats(
 @OptIn(ExperimentalCoroutinesApi::class)
 class LifeGameViewModel(application: Application) : AndroidViewModel(application) {
     private val dao = LifeGameDatabase.get(application).dao()
+    private val prefs: SharedPreferences = application.getSharedPreferences("life_game_prefs", Context.MODE_PRIVATE)
     private val selectedMonth = MutableStateFlow("")
     private val message = MutableStateFlow("")
+    private val dailyTimePrompt = MutableStateFlow<DailyTimePrompt?>(null)
 
     companion object {
         const val CATEGORY_INCOME = "INCOME"
@@ -127,7 +164,11 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         const val GOAL_SECTION_GLOBAL = "Глобальные"
         const val GOAL_SECTION_WISH = "Желания"
         const val GOAL_SECTION_ARCHIVE = "Архив"
+        const val ACHIEVEMENT_FRAME_BRONZE = "BRONZE"
+        const val ACHIEVEMENT_FRAME_SILVER = "SILVER"
+        const val ACHIEVEMENT_FRAME_GOLD = "GOLD"
         const val ME_VISION_LOCK_MONTHS = 6L
+        private const val PREF_DAILY_TIME_PROMPT_SEEN_DATE = "daily_time_prompt_seen_date"
     }
 
     private val monthFlow = combine(dao.observeMonths(), selectedMonth) { months, selected ->
@@ -225,9 +266,18 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         WimHofBlock(sessions, coldShowerLogs)
     }
 
+    private val timeFlow = combine(
+        dao.observeTimeEntries(),
+        dao.observeTimeDayInfo()
+    ) { entries, dayInfo ->
+        TimeTrackingBlock(entries, dayInfo)
+    }
+
+    private val achievementsFlow = dao.observeAchievements()
+
     private val categoryUsageFlow = dao.observeCategoryUsage()
 
-    private val baseUiStateNoMeFlow = combine(
+    private val baseUiStateNoMeBaseFlow = combine(
         monthScopedFlow,
         globalA,
         globalB,
@@ -266,6 +316,10 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
+    private val baseUiStateNoMeFlow = combine(baseUiStateNoMeBaseFlow, achievementsFlow) { base, achievements ->
+        base.copy(achievements = achievements)
+    }
+
     private val baseUiStateWithCategoryUsageFlow = combine(baseUiStateNoMeFlow, categoryUsageFlow) { base, categoryUsageRows ->
         val categoryUsage = categoryUsageRows.associate { row ->
             row.name.trim().lowercase(Locale.ROOT) to row.usageCount
@@ -282,21 +336,24 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    private val fullUiStateFlow = combine(baseUiStateFlow, wimHofFlow) { base, wh ->
+    private val fullUiStateBaseFlow = combine(baseUiStateFlow, wimHofFlow, timeFlow) { base, wh, time ->
         base.copy(
             wimHofSessions = wh.sessions,
-            coldShowerLogs = wh.coldShowerLogs
+            coldShowerLogs = wh.coldShowerLogs,
+            timeEntries = time.entries,
+            timeDayInfo = time.dayInfo
         )
     }
 
-    val uiState: StateFlow<UiState> = combine(fullUiStateFlow, message) { base, msg ->
-        base.copy(message = msg)
+    val uiState: StateFlow<UiState> = combine(fullUiStateBaseFlow, dailyTimePrompt, message) { base, prompt, msg ->
+        base.copy(dailyTimePrompt = prompt, message = msg)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
 
     init {
         launchIO {
             seedIfNeeded()
             syncCategoriesFromRows()
+            syncTrackedAchievements()
         }
     }
 
@@ -439,6 +496,8 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
     fun deleteHabit(habitId: Long) = launchIO {
         dao.deleteHabitLogsByHabitId(habitId)
         dao.deleteHabit(habitId)
+        dao.detachAchievementsFromHabit(habitId)
+        syncTrackedAchievements()
     }
 
     fun toggleHabitDoneToday(habitId: Long, done: Boolean) = launchIO {
@@ -450,6 +509,7 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         } else {
             dao.deleteHabitLogByDate(habitId, date)
         }
+        syncTrackedAchievements()
     }
 
     fun markHabitDone(habitId: Long, date: LocalDate) = launchIO {
@@ -457,10 +517,243 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         if (dao.habitDoneCountForDate(habitId, key) == 0) {
             dao.upsertHabitLog(HabitLogEntity(habitId = habitId, doneDate = key))
         }
+        syncTrackedAchievements()
     }
 
     fun unmarkHabitDone(habitId: Long, date: LocalDate) = launchIO {
         dao.deleteHabitLogByDate(habitId, date.toString())
+        syncTrackedAchievements()
+    }
+
+    fun addTimeEntry(
+        date: String,
+        startMinute: Int,
+        endMinute: Int,
+        activity: String
+    ) = launchIO {
+        val normalizedActivity = activity.trim()
+        if (normalizedActivity.isBlank()) return@launchIO
+        val normalizedStart = startMinute.coerceIn(0, 1439)
+        val normalizedEnd = endMinute.coerceIn(1, 1440)
+        if (normalizedEnd <= normalizedStart) {
+            message.value = "Конец интервала должен быть позже начала"
+            return@launchIO
+        }
+        val dayEntries = dao.getTimeEntriesByDate(date)
+        if (hasTimeOverlap(dayEntries, normalizedStart, normalizedEnd)) {
+            message.value = "Этот интервал пересекается с уже заполненным"
+            return@launchIO
+        }
+        dao.upsertTimeEntry(
+            TimeEntryEntity(
+                date = date,
+                startMinute = normalizedStart,
+                endMinute = normalizedEnd,
+                activity = normalizedActivity
+            )
+        )
+        refreshDailyTimePromptForToday()
+    }
+
+    fun deleteTimeEntry(id: Long) = launchIO {
+        dao.deleteTimeEntry(id)
+        refreshDailyTimePromptForToday()
+    }
+
+    fun updateTimeEntry(
+        id: Long,
+        date: String,
+        startMinute: Int,
+        endMinute: Int,
+        activity: String
+    ) = launchIO {
+        val normalizedActivity = activity.trim()
+        if (normalizedActivity.isBlank()) {
+            message.value = "Укажи активность"
+            return@launchIO
+        }
+        val normalizedStart = startMinute.coerceIn(0, 1439)
+        val normalizedEnd = endMinute.coerceIn(1, 1440)
+        if (normalizedEnd <= normalizedStart) {
+            message.value = "Конец интервала должен быть позже начала"
+            return@launchIO
+        }
+        val dayEntries = dao.getTimeEntriesByDate(date).filter { it.id != id }
+        if (hasTimeOverlap(dayEntries, normalizedStart, normalizedEnd)) {
+            message.value = "Этот интервал пересекается с уже заполненным"
+            return@launchIO
+        }
+        dao.upsertTimeEntry(
+            TimeEntryEntity(
+                id = id,
+                date = date,
+                startMinute = normalizedStart,
+                endMinute = normalizedEnd,
+                activity = normalizedActivity
+            )
+        )
+        refreshDailyTimePromptForToday()
+    }
+
+    fun saveWakeUpTime(date: String, wakeUpMinute: Int) = launchIO {
+        val existing = dao.getTimeDayInfo(date)
+        dao.upsertTimeDayInfo(
+            TimeDayInfoEntity(
+                date = date,
+                wakeUpMinute = wakeUpMinute.coerceIn(0, 1439),
+                sleepMinute = existing?.sleepMinute,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+        )
+        refreshDailyTimePromptForToday()
+    }
+
+    fun saveSleepTime(date: String, sleepMinute: Int) = launchIO {
+        val existing = dao.getTimeDayInfo(date)
+        dao.upsertTimeDayInfo(
+            TimeDayInfoEntity(
+                date = date,
+                wakeUpMinute = existing?.wakeUpMinute,
+                sleepMinute = sleepMinute.coerceIn(0, 1439),
+                updatedAtMillis = System.currentTimeMillis()
+            )
+        )
+        refreshDailyTimePromptForToday()
+    }
+
+    fun ensureDailyTimePrompt() = launchIO {
+        val today = LocalDate.now()
+        val todayKey = today.toString()
+        val seenDate = prefs.getString(PREF_DAILY_TIME_PROMPT_SEEN_DATE, "") ?: ""
+        if (seenDate == todayKey) return@launchIO
+
+        prefs.edit().putString(PREF_DAILY_TIME_PROMPT_SEEN_DATE, todayKey).apply()
+        dailyTimePrompt.value = buildDailyTimePrompt(today)
+    }
+
+    fun dismissDailyTimePrompt() {
+        dailyTimePrompt.value = null
+    }
+
+    fun submitDailyTimePrompt(
+        wakeUpTodayMinute: Int?,
+        sleepYesterdayMinute: Int?,
+        gapDrafts: List<TimeEntryDraft> = emptyList()
+    ) = launchIO {
+        val today = LocalDate.now()
+        val yesterday = today.minusDays(1)
+        val todayKey = today.toString()
+        val yesterdayKey = yesterday.toString()
+
+        if (wakeUpTodayMinute != null) {
+            val existingToday = dao.getTimeDayInfo(todayKey)
+            dao.upsertTimeDayInfo(
+                TimeDayInfoEntity(
+                    date = todayKey,
+                    wakeUpMinute = wakeUpTodayMinute.coerceIn(0, 1439),
+                    sleepMinute = existingToday?.sleepMinute,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+            )
+        }
+
+        if (sleepYesterdayMinute != null) {
+            val existingYesterday = dao.getTimeDayInfo(yesterdayKey)
+            dao.upsertTimeDayInfo(
+                TimeDayInfoEntity(
+                    date = yesterdayKey,
+                    wakeUpMinute = existingYesterday?.wakeUpMinute,
+                    sleepMinute = sleepYesterdayMinute.coerceIn(0, 1439),
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+            )
+        }
+
+        val existingEntries = dao.getTimeEntriesByDate(yesterdayKey).toMutableList()
+        gapDrafts.forEach { draft ->
+            val normalizedActivity = draft.activity.trim()
+            val normalizedStart = draft.startMinute.coerceIn(0, 1439)
+            val normalizedEnd = draft.endMinute.coerceIn(1, 1440)
+            if (normalizedActivity.isBlank() || normalizedEnd <= normalizedStart) return@forEach
+            if (hasTimeOverlap(existingEntries, normalizedStart, normalizedEnd)) return@forEach
+            val row = TimeEntryEntity(
+                date = yesterdayKey,
+                startMinute = normalizedStart,
+                endMinute = normalizedEnd,
+                activity = normalizedActivity
+            )
+            dao.upsertTimeEntry(row)
+            existingEntries += row
+        }
+
+        dailyTimePrompt.value = null
+    }
+
+    fun addAchievement(
+        title: String,
+        description: String = "",
+        iconUri: String = "",
+        frameStyle: String = ACHIEVEMENT_FRAME_BRONZE,
+        trackedHabitId: Long? = null,
+        targetDays: Int = 0,
+        trackedSavingsTarget: Double = 0.0
+    ) = launchIO {
+        val trimmedTitle = title.trim()
+        if (trimmedTitle.isBlank()) return@launchIO
+        val normalizedFrame = normalizeAchievementFrame(frameStyle)
+        val normalizedHabitId = trackedHabitId?.takeIf { trackedSavingsTarget <= 0.0 }
+        val normalizedTarget = if (normalizedHabitId != null) targetDays.coerceAtLeast(1) else 0
+        val normalizedSavingsTarget = if (normalizedHabitId == null) trackedSavingsTarget.coerceAtLeast(0.0) else 0.0
+        dao.upsertAchievement(
+            AchievementEntity(
+                title = trimmedTitle,
+                description = description.trim(),
+                iconEmoji = "🏆",
+                iconUri = iconUri.trim(),
+                frameStyle = normalizedFrame,
+                trackedHabitId = normalizedHabitId,
+                targetDays = normalizedTarget,
+                trackedSavingsTarget = normalizedSavingsTarget
+            )
+        )
+        syncTrackedAchievements()
+    }
+
+    fun saveAchievement(achievement: AchievementEntity) = launchIO {
+        val trimmedTitle = achievement.title.trim()
+        if (trimmedTitle.isBlank()) return@launchIO
+        val normalizedHabitId = achievement.trackedHabitId?.takeIf { achievement.trackedSavingsTarget <= 0.0 }
+        val normalizedSavingsTarget = if (normalizedHabitId == null) {
+            achievement.trackedSavingsTarget.coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
+        val normalized = achievement.copy(
+            title = trimmedTitle,
+            description = achievement.description.trim(),
+            frameStyle = normalizeAchievementFrame(achievement.frameStyle),
+            trackedHabitId = normalizedHabitId,
+            targetDays = if (normalizedHabitId != null) {
+                achievement.targetDays.coerceAtLeast(1)
+            } else {
+                0
+            },
+            trackedSavingsTarget = normalizedSavingsTarget
+        )
+        dao.upsertAchievement(normalized)
+        syncTrackedAchievements()
+    }
+
+    fun deleteAchievement(achievementId: Long) = launchIO {
+        dao.deleteAchievement(achievementId)
+    }
+
+    fun toggleManualAchievement(achievementId: Long, achieved: Boolean) = launchIO {
+        val row = uiState.value.achievements.firstOrNull { it.id == achievementId } ?: return@launchIO
+        if (row.trackedHabitId != null || row.trackedSavingsTarget > 0.0) return@launchIO
+        dao.upsertAchievement(
+            row.copy(achievedAtMillis = if (achieved) System.currentTimeMillis() else null)
+        )
     }
 
     fun saveGoal(row: GoalEntity) = launchIO { dao.upsertGoal(row) }
@@ -934,7 +1227,93 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         message.value = "Экспорт завершен"
     }
 
+    fun exportDatabaseBackup(context: Context, uri: Uri) = launchIO {
+        val dbFile = context.getDatabasePath("life_game.db")
+        if (!dbFile.exists()) {
+            message.value = "База не найдена"
+            return@launchIO
+        }
+
+        val walFile = File(dbFile.parentFile, "${dbFile.name}-wal")
+        val shmFile = File(dbFile.parentFile, "${dbFile.name}-shm")
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            ZipOutputStream(out).use { zip ->
+                listOf(dbFile, walFile, shmFile)
+                    .filter { it.exists() }
+                    .forEach { file ->
+                        zip.putNextEntry(ZipEntry(file.name))
+                        FileInputStream(file).use { input -> input.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+            }
+        } ?: run {
+            message.value = "Не удалось открыть файл для записи"
+            return@launchIO
+        }
+        message.value = "Бэкап базы экспортирован"
+    }
+
+    fun importDatabaseBackup(context: Context, uri: Uri) = launchIO {
+        runCatching {
+            val dbFile = context.getDatabasePath("life_game.db")
+            val dbDir = dbFile.parentFile ?: error("Не удалось получить каталог базы")
+            if (!dbDir.exists()) dbDir.mkdirs()
+
+            LifeGameDatabase.reset()
+
+            val backupName = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }.orEmpty()
+                .lowercase(Locale.ROOT)
+
+            if (backupName.endsWith(".zip")) {
+                restoreFromZip(context, uri, dbDir)
+            } else {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(dbFile).use { output -> input.copyTo(output) }
+                } ?: error("Не удалось открыть файл бэкапа")
+                File(dbDir, "${dbFile.name}-wal").delete()
+                File(dbDir, "${dbFile.name}-shm").delete()
+            }
+        }.onFailure {
+            message.value = "Импорт бэкапа не удался: ${it.message ?: "неизвестная ошибка"}"
+            return@launchIO
+        }
+
+        restartApplication(context)
+    }
+
     fun clearMessage() { message.value = "" }
+
+    private fun restoreFromZip(context: Context, uri: Uri, dbDir: File) {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            ZipInputStream(input).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    val name = File(entry.name).name
+                    if (name == "life_game.db" || name == "life_game.db-wal" || name == "life_game.db-shm") {
+                        val outFile = File(dbDir, name)
+                        FileOutputStream(outFile).use { output -> zip.copyTo(output) }
+                    }
+                    zip.closeEntry()
+                    entry = zip.nextEntry
+                }
+            }
+        } ?: run {
+            throw IllegalStateException("Не удалось открыть zip бэкап")
+        }
+    }
+
+    private fun restartApplication(context: Context) {
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        }
+        if (launchIntent != null) {
+            context.startActivity(launchIntent)
+        }
+        exitProcess(0)
+    }
 
     private suspend fun seedIfNeeded() {
         if (dao.monthCount() > 0) return
@@ -1046,6 +1425,90 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
             .joinToString(",")
     }
 
+    private fun normalizeAchievementFrame(raw: String): String {
+        return when (raw.trim().uppercase(Locale.ROOT)) {
+            ACHIEVEMENT_FRAME_SILVER -> ACHIEVEMENT_FRAME_SILVER
+            ACHIEVEMENT_FRAME_GOLD -> ACHIEVEMENT_FRAME_GOLD
+            else -> ACHIEVEMENT_FRAME_BRONZE
+        }
+    }
+
+    private suspend fun refreshDailyTimePromptForToday() {
+        val today = LocalDate.now()
+        val seenDate = prefs.getString(PREF_DAILY_TIME_PROMPT_SEEN_DATE, "") ?: ""
+        if (seenDate == today.toString() && dailyTimePrompt.value != null) {
+            dailyTimePrompt.value = buildDailyTimePrompt(today)
+        }
+    }
+
+    private suspend fun buildDailyTimePrompt(today: LocalDate): DailyTimePrompt? {
+        val yesterday = today.minusDays(1)
+        val todayKey = today.toString()
+        val yesterdayKey = yesterday.toString()
+        val todayInfo = dao.getTimeDayInfo(todayKey)
+        val yesterdayInfo = dao.getTimeDayInfo(yesterdayKey)
+        val yesterdayEntries = dao.getTimeEntriesByDate(yesterdayKey)
+        val yesterdayGaps = calculateTimeGaps(
+            entries = yesterdayEntries,
+            dayStartMinute = yesterdayInfo?.wakeUpMinute ?: 0,
+            dayEndMinute = yesterdayInfo?.sleepMinute ?: 1440
+        )
+        val hasAnythingMissing = todayInfo?.wakeUpMinute == null ||
+            yesterdayInfo?.sleepMinute == null ||
+            yesterdayGaps.isNotEmpty()
+        if (!hasAnythingMissing) return null
+        return DailyTimePrompt(
+            todayDate = todayKey,
+            yesterdayDate = yesterdayKey,
+            wakeUpTodayMinute = todayInfo?.wakeUpMinute,
+            sleepYesterdayMinute = yesterdayInfo?.sleepMinute,
+            yesterdayGaps = yesterdayGaps
+        )
+    }
+
+    private fun hasTimeOverlap(
+        existing: List<TimeEntryEntity>,
+        startMinute: Int,
+        endMinute: Int
+    ): Boolean {
+        return existing.any { row ->
+            startMinute < row.endMinute && endMinute > row.startMinute
+        }
+    }
+
+    private suspend fun syncTrackedAchievements() {
+        val currentAchievements = uiState.value.achievements
+        if (currentAchievements.isEmpty()) return
+        val habitLogs = uiState.value.habitLogs
+        val doneDaysByHabit = habitLogs
+            .groupBy { it.habitId }
+            .mapValues { (_, rows) -> rows.map { it.doneDate }.distinct().size }
+
+        var unlockedAny = false
+        currentAchievements
+            .filter { it.trackedHabitId != null && it.targetDays > 0 && it.achievedAtMillis == null }
+            .forEach { achievement ->
+                val habitId = achievement.trackedHabitId ?: return@forEach
+                val progressDays = doneDaysByHabit[habitId] ?: 0
+                if (progressDays >= achievement.targetDays) {
+                    dao.upsertAchievement(achievement.copy(achievedAtMillis = System.currentTimeMillis()))
+                    unlockedAny = true
+                }
+            }
+        val totalSavings = uiState.value.totalSavings
+        currentAchievements
+            .filter { it.trackedHabitId == null && it.trackedSavingsTarget > 0.0 && it.achievedAtMillis == null }
+            .forEach { achievement ->
+                if (totalSavings >= achievement.trackedSavingsTarget) {
+                    dao.upsertAchievement(achievement.copy(achievedAtMillis = System.currentTimeMillis()))
+                    unlockedAny = true
+                }
+            }
+        if (unlockedAny) {
+            message.value = "Новое достижение получено"
+        }
+    }
+
     private fun buildTaskStats(tasks: List<TodoTaskEntity>): TaskStats {
         val now = System.currentTimeMillis()
         val total = tasks.size
@@ -1143,6 +1606,45 @@ fun isHabitDueOnDate(habit: HabitEntity, date: LocalDate): Boolean {
     }
 }
 
+fun calculateTimeGaps(
+    entries: List<TimeEntryEntity>,
+    dayStartMinute: Int = 0,
+    dayEndMinute: Int = 1440
+): List<TimeGap> {
+    val normalizedStart = dayStartMinute.coerceIn(0, 1439)
+    val normalizedEnd = dayEndMinute.coerceIn(1, 1440)
+    if (normalizedEnd <= normalizedStart) return emptyList()
+
+    val sorted = entries
+        .asSequence()
+        .map {
+            it.startMinute.coerceIn(0, 1439) to it.endMinute.coerceIn(1, 1440)
+        }
+        .filter { (start, end) -> end > start }
+        .sortedBy { it.first }
+        .toList()
+
+    if (sorted.isEmpty()) return listOf(TimeGap(normalizedStart, normalizedEnd))
+
+    val gaps = mutableListOf<TimeGap>()
+    var cursor = normalizedStart
+    sorted.forEach { (startRaw, endRaw) ->
+        val start = startRaw.coerceAtLeast(normalizedStart)
+        val end = endRaw.coerceAtMost(normalizedEnd)
+        if (end <= normalizedStart || start >= normalizedEnd) return@forEach
+        if (start > cursor) {
+            gaps += TimeGap(cursor, start)
+        }
+        if (end > cursor) {
+            cursor = end
+        }
+    }
+    if (cursor < normalizedEnd) {
+        gaps += TimeGap(cursor, normalizedEnd)
+    }
+    return gaps
+}
+
 private data class MonthScopedBlock(
     val months: List<MonthEntity>,
     val monthId: String,
@@ -1202,6 +1704,11 @@ private data class TasksHabitsBlock(
 private data class WimHofBlock(
     val sessions: List<WimHofSessionEntity>,
     val coldShowerLogs: List<ColdShowerLogEntity>
+)
+
+private data class TimeTrackingBlock(
+    val entries: List<TimeEntryEntity>,
+    val dayInfo: List<TimeDayInfoEntity>
 )
 
 private data class MeBlock(
