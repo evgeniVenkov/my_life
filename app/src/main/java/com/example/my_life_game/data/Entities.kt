@@ -161,6 +161,11 @@ data class SavingsByCategoryEntity(
     val amount: Double
 )
 
+data class CategoryUsageEntity(
+    val name: String,
+    val usageCount: Int
+)
+
 @Entity(tableName = "task_categories")
 data class TaskCategoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -213,7 +218,8 @@ data class WimHofSessionEntity(
     val cyclesPlanned: Int,
     val cyclesCompleted: Int,
     val maxHoldSeconds: Int,
-    val totalDurationSeconds: Int
+    val totalDurationSeconds: Int,
+    val holdDurationsCsv: String = ""
 )
 
 @Entity(tableName = "cold_shower_logs")

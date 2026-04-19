@@ -27,12 +27,12 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,26 +49,40 @@ import com.example.my_life_game.data.MeAchievedItemEntity
 import com.example.my_life_game.data.MeCurrentItemEntity
 import com.example.my_life_game.data.MeFutureLetterEntity
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.max
 
 private val meDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm", Locale("ru"))
-private val mePeriodicityOptions = listOf("Ежедневно", "Еженедельно", "Ежемесячно", "По ситуации")
+private const val ME_VISION_LOCK_MONTHS = 6L
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MeModernScreen(state: UiState, vm: LifeGameViewModel) {
     var visionDraft by rememberSaveable(state.meVision?.updatedAtMillis) { mutableStateOf(state.meVision?.text.orEmpty()) }
+    var visionExpanded by rememberSaveable { mutableStateOf(false) }
     var newCurrentText by rememberSaveable { mutableStateOf("") }
-    var newCurrentPeriodicity by rememberSaveable { mutableStateOf(mePeriodicityOptions.first()) }
     var newAchievedText by rememberSaveable { mutableStateOf("") }
     var newLetterText by rememberSaveable { mutableStateOf("") }
     var unlockAfterDays by rememberSaveable { mutableStateOf("30") }
 
-    val activeCurrentItems = remember(state.meCurrentItems) { state.meCurrentItems.filter { it.isActive } }
-    val archivedCurrentItems = remember(state.meCurrentItems) { state.meCurrentItems.filter { !it.isActive } }
+    val today = remember { LocalDate.now() }
+    val nowMillis = System.currentTimeMillis()
+    val visionUnlockAtMillis = remember(state.meVision?.updatedAtMillis) {
+        state.meVision?.updatedAtMillis?.let(::meVisionUnlockAtMillis)
+    }
+    val visionLocked = visionUnlockAtMillis?.let { nowMillis < it } ?: false
+    val visionLockText = visionUnlockAtMillis?.let {
+        if (visionLocked) "Доступно через: ${formatDateTime(it)}" else "Можно редактировать"
+    } ?: "После сохранения редактирование блокируется на 6 месяцев"
+    val activeCurrentItems = remember(state.meCurrentItems) {
+        state.meCurrentItems.filter { millisToLocalDate(it.createdAtMillis) == today }
+    }
+    val archivedCurrentItems = remember(state.meCurrentItems) {
+        state.meCurrentItems.filter { millisToLocalDate(it.createdAtMillis) != today }
+    }
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -87,43 +101,61 @@ fun MeModernScreen(state: UiState, vm: LifeGameViewModel) {
                         .padding(14.dp)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Желаемое будущее",
-                            color = Color.White,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Желаемое будущее",
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            TextButton(onClick = { visionExpanded = !visionExpanded }) {
+                                Text(if (visionExpanded) "Свернуть" else "Развернуть")
+                            }
+                        }
                         Text(
                             text = "Опиши свою большую картину жизни. Это главный ориентир.",
                             color = Color(0xFFD3F7E5),
                             style = MaterialTheme.typography.bodyMedium
                         )
-                        OutlinedTextField(
-                            value = visionDraft,
-                            onValueChange = { visionDraft = it },
-                            label = { Text("Я в будущем") },
-                            minLines = 5,
-                            modifier = Modifier.fillMaxWidth()
+                        Text(
+                            text = visionLockText,
+                            color = if (visionLocked) Color(0xFFFFD79A) else Color(0xFFD2DFFF),
+                            style = MaterialTheme.typography.bodySmall
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { vm.saveMeVision(visionDraft) },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFF7CF2B0),
-                                    contentColor = Color(0xFF062016)
-                                )
-                            ) {
-                                Icon(Icons.Default.Check, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Сохранить")
-                            }
-                            if (state.meVision?.updatedAtMillis != null) {
-                                Text(
-                                    text = "Обновлено: ${formatDateTime(state.meVision.updatedAtMillis)}",
-                                    color = Color(0xFFD2DFFF),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.align(Alignment.CenterVertically)
-                                )
+                        if (visionExpanded) {
+                            OutlinedTextField(
+                                value = visionDraft,
+                                onValueChange = { visionDraft = it },
+                                label = { Text("Я в будущем") },
+                                minLines = 5,
+                                enabled = !visionLocked,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !visionLocked && visionDraft.isNotBlank(),
+                                    onClick = { vm.saveMeVision(visionDraft) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFF7CF2B0),
+                                        contentColor = Color(0xFF062016)
+                                    )
+                                ) {
+                                    Icon(Icons.Default.Check, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Сохранить")
+                                }
+                                if (state.meVision?.updatedAtMillis != null) {
+                                    Text(
+                                        text = "Обновлено: ${formatDateTime(state.meVision.updatedAtMillis)}",
+                                        color = Color(0xFFD2DFFF),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.align(Alignment.CenterVertically)
+                                    )
+                                }
                             }
                         }
                     }
@@ -132,28 +164,18 @@ fun MeModernScreen(state: UiState, vm: LifeGameViewModel) {
         }
 
         item {
-            SectionCard(title = "Что у меня есть сейчас", subtitle = "С периодичностью и сохранением истории") {
+            SectionCard(title = "Что у меня есть сейчас", subtitle = "Показывается только в день добавления") {
                 OutlinedTextField(
                     value = newCurrentText,
                     onValueChange = { newCurrentText = it },
-                    label = { Text("Например: стабильный доход, спорт 3 раза/нед") },
+                    label = { Text("Например: стабильный доход, тренировка, энергия") },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    mePeriodicityOptions.forEach { periodicity ->
-                        FilterChip(
-                            selected = newCurrentPeriodicity == periodicity,
-                            onClick = { newCurrentPeriodicity = periodicity },
-                            label = { Text(periodicity) }
-                        )
-                    }
-                }
                 Spacer(Modifier.height(8.dp))
                 Button(
                     enabled = newCurrentText.isNotBlank(),
                     onClick = {
-                        vm.addMeCurrentItem(newCurrentText, newCurrentPeriodicity)
+                        vm.addMeCurrentItem(newCurrentText)
                         newCurrentText = ""
                     }
                 ) {
@@ -161,10 +183,10 @@ fun MeModernScreen(state: UiState, vm: LifeGameViewModel) {
                 }
                 Spacer(Modifier.height(10.dp))
                 if (activeCurrentItems.isEmpty()) {
-                    Text("Пока пусто", color = Color(0xFF9D9D9D))
+                    Text("Сегодня пока пусто", color = Color(0xFF9D9D9D))
                 } else {
                     activeCurrentItems.forEach { item ->
-                        CurrentItemRow(item = item, onArchive = { vm.archiveMeCurrentItem(item.id) })
+                        CurrentItemRow(item = item)
                     }
                 }
             }
@@ -267,7 +289,7 @@ fun MeModernScreen(state: UiState, vm: LifeGameViewModel) {
                 } else {
                     archivedCurrentItems.forEach { item ->
                         Text(
-                            text = "• ${item.text} (${item.periodicity}) — до ${formatDateTime(item.archivedAtMillis)}",
+                            text = "• ${formatDate(item.createdAtMillis)} у меня было: ${item.text}",
                             color = Color(0xFFE2E2E2),
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -301,7 +323,7 @@ private fun SectionCard(title: String, subtitle: String, content: @Composable ()
 }
 
 @Composable
-private fun CurrentItemRow(item: MeCurrentItemEntity, onArchive: () -> Unit) {
+private fun CurrentItemRow(item: MeCurrentItemEntity) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -312,16 +334,8 @@ private fun CurrentItemRow(item: MeCurrentItemEntity, onArchive: () -> Unit) {
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(item.text, color = Color.White)
-            Text("Периодичность: ${item.periodicity}", color = Color(0xFF9FB5D4), style = MaterialTheme.typography.bodySmall)
+            Text("Добавлено сегодня", color = Color(0xFF9FB5D4), style = MaterialTheme.typography.bodySmall)
         }
-        Text(
-            text = "Уже не актуально",
-            color = Color(0xFF9FD7FF),
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier
-                .clickable(onClick = onArchive)
-                .padding(4.dp)
-        )
     }
 }
 
@@ -405,6 +419,19 @@ private fun formatDateTime(millis: Long?): String {
         .format(meDateFormatter)
 }
 
+private fun formatDate(millis: Long): String {
+    return Instant.ofEpochMilli(millis)
+        .atZone(ZoneId.systemDefault())
+        .toLocalDate()
+        .format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+}
+
+private fun millisToLocalDate(millis: Long): LocalDate {
+    return Instant.ofEpochMilli(millis)
+        .atZone(ZoneId.systemDefault())
+        .toLocalDate()
+}
+
 private fun formatRemaining(ms: Long): String {
     val safe = max(ms, 0L)
     val totalMinutes = safe / 60_000L
@@ -412,4 +439,12 @@ private fun formatRemaining(ms: Long): String {
     val hours = (totalMinutes % (60L * 24L)) / 60L
     val minutes = totalMinutes % 60L
     return "${days}д ${hours}ч ${minutes}м"
+}
+
+private fun meVisionUnlockAtMillis(updatedAtMillis: Long): Long {
+    return Instant.ofEpochMilli(updatedAtMillis)
+        .atZone(ZoneId.systemDefault())
+        .plusMonths(ME_VISION_LOCK_MONTHS)
+        .toInstant()
+        .toEpochMilli()
 }

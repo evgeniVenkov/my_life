@@ -70,7 +70,8 @@ import kotlin.math.roundToInt
 
 private enum class TaskFilterV2 { ALL, OPEN, DONE, OVERDUE }
 private enum class HabitCalendarModeV2 { WEEK, MONTH }
-private enum class TasksWindowV2 { TODAY, ALL_TASKS }
+private enum class TasksWindowV2 { TASKS, HABITS, ALL_TASKS }
+private const val UNCATEGORIZED_TASK_FILTER_ID = -1L
 private val deadlineFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
 private val categoryPalette = listOf("#1DB954", "#57C7FF", "#FFB020", "#FF6B6B", "#B388FF", "#4DB6AC")
 
@@ -81,8 +82,9 @@ fun TasksModernScreenV2(state: UiState, vm: LifeGameViewModel) {
     val todayKey = today.toString()
     val doneTodayByHabitId = remember(state.habitLogs, todayKey) { state.habitLogs.filter { it.doneDate == todayKey }.associateBy { it.habitId } }
 
-    var tasksWindow by rememberSaveable { mutableStateOf(TasksWindowV2.TODAY) }
+    var tasksWindow by rememberSaveable { mutableStateOf(TasksWindowV2.TASKS) }
     var filter by rememberSaveable { mutableStateOf(TaskFilterV2.ALL) }
+    var categoryFilterId by rememberSaveable { mutableStateOf<Long?>(null) }
     var calendarMode by rememberSaveable { mutableStateOf(HabitCalendarModeV2.WEEK) }
     var showAddTask by rememberSaveable { mutableStateOf(false) }
     var showAddHabit by rememberSaveable { mutableStateOf(false) }
@@ -112,10 +114,9 @@ fun TasksModernScreenV2(state: UiState, vm: LifeGameViewModel) {
     if (showAddHabit) {
         HabitDialog(
             title = "Новая привычка",
-            categories = state.taskCategories,
             initialHabit = null,
             onDismiss = { showAddHabit = false },
-            onConfirm = { t, n, c, f, i, w, rem -> vm.addHabit(t, n, c, f, i, w, rem); showAddHabit = false }
+            onConfirm = { t, n, f, i, w, rem -> vm.addHabit(t, n, null, f, i, w, rem); showAddHabit = false }
         )
     }
     if (showCategoryDialog) {
@@ -142,11 +143,10 @@ fun TasksModernScreenV2(state: UiState, vm: LifeGameViewModel) {
     editingHabit?.let { habit ->
         HabitDialog(
             title = "Редактирование привычки",
-            categories = state.taskCategories,
             initialHabit = habit,
             onDismiss = { editingHabit = null },
-            onConfirm = { t, n, c, f, i, w, rem ->
-                vm.saveHabit(habit.copy(title = t, note = n, categoryId = c, frequencyType = f, intervalDays = i, daysOfWeekCsv = w, remindersEnabled = rem))
+            onConfirm = { t, n, f, i, w, rem ->
+                vm.saveHabit(habit.copy(title = t, note = n, categoryId = null, frequencyType = f, intervalDays = i, daysOfWeekCsv = w, remindersEnabled = rem))
                 editingHabit = null
             }
         )
@@ -158,92 +158,134 @@ fun TasksModernScreenV2(state: UiState, vm: LifeGameViewModel) {
             categoryById = categoryById,
             filter = filter,
             onFilterChange = { filter = it },
-            onBack = { tasksWindow = TasksWindowV2.TODAY },
+            categoryFilterId = categoryFilterId,
+            onCategoryFilterChange = { categoryFilterId = it },
+            onBack = { tasksWindow = TasksWindowV2.TASKS },
             onEdit = { editingTask = it },
             onToggle = { task, done -> vm.toggleTodoDone(task.id, done) },
             onDelete = { task -> vm.deleteTodoTask(task.id) }
         )
-    } else {
+    } else if (tasksWindow == TasksWindowV2.TASKS) {
         LazyColumn(modifier = Modifier.background(Color(0xFF111111)).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { TaskStatsHeader(state.taskStats, state.habitStats) }
-        item {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
-                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { showAddTask = true }, modifier = Modifier.weight(1f)) { Text("+ Задача") }
-                        Button(onClick = { showAddHabit = true }, modifier = Modifier.weight(1f)) { Text("+ Привычка") }
+            item {
+                TaskStatsHeader(
+                    taskStats = state.taskStats,
+                    habitStats = state.habitStats,
+                    onTasksClick = {},
+                    onHabitsClick = { tasksWindow = TasksWindowV2.HABITS }
+                )
+            }
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { tasksWindow = TasksWindowV2.HABITS }
+                ) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Окно задач", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Тапни по этому окну, чтобы перейти к привычкам", color = Color(0xFF9E9E9E))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { showAddTask = true }, modifier = Modifier.weight(1f)) { Text("+ Задача") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { showCategoryDialog = true }, modifier = Modifier.weight(1f)) { Text("Категории") }
+                            Button(onClick = { showCharts = true }, modifier = Modifier.weight(1f)) { Text("Графики") }
+                        }
+                        Button(onClick = { tasksWindow = TasksWindowV2.ALL_TASKS }, modifier = Modifier.fillMaxWidth()) { Text("Все задачи") }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { showCategoryDialog = true }, modifier = Modifier.weight(1f)) { Text("Категории") }
-                        Button(onClick = { showCharts = true }, modifier = Modifier.weight(1f)) { Text("Графики") }
-                    }
-                    Button(onClick = { tasksWindow = TasksWindowV2.ALL_TASKS }, modifier = Modifier.fillMaxWidth()) { Text("Все задачи") }
                 }
             }
-        }
-        item {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
-                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Задачи на сегодня", color = Color.White, fontWeight = FontWeight.Bold)
-                    Text("Показаны только открытые задачи с дедлайном на сегодня.", color = Color(0xFF9E9E9E))
-                }
-            }
-        }
-        if (todayOpenTasks.isEmpty()) {
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
-                    Column(Modifier.padding(10.dp)) {
-                        Text("На сегодня открытых задач нет.", color = Color(0xFFBDBDBD))
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Задачи на сегодня", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Показаны только открытые задачи с дедлайном на сегодня.", color = Color(0xFF9E9E9E))
                     }
                 }
             }
-        }
-        items(todayOpenTasks, key = { "task_${it.id}" }) { task ->
-            val cat = task.categoryId?.let { categoryById[it] }
-            TodoSwipeRow(
-                task = task,
-                categoryName = cat?.name.orEmpty(),
-                categoryColor = cat?.colorHex.orEmpty(),
-                onToggle = { vm.toggleTodoDone(task.id, it) },
-                onEdit = { editingTask = task },
-                onDelete = { vm.deleteTodoTask(task.id) }
-            )
-        }
-        item {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
-                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Календарь привычек", color = Color.White, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip("Неделя", calendarMode == HabitCalendarModeV2.WEEK) { calendarMode = HabitCalendarModeV2.WEEK }
-                        FilterChip("Месяц", calendarMode == HabitCalendarModeV2.MONTH) { calendarMode = HabitCalendarModeV2.MONTH }
+            if (todayOpenTasks.isEmpty()) {
+                item {
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
+                        Column(Modifier.padding(10.dp)) {
+                            Text("На сегодня открытых задач нет.", color = Color(0xFFBDBDBD))
+                        }
                     }
                 }
             }
+            items(todayOpenTasks, key = { "task_${it.id}" }) { task ->
+                val cat = task.categoryId?.let { categoryById[it] }
+                TodoSwipeRow(
+                    task = task,
+                    categoryName = cat?.name.orEmpty(),
+                    categoryColor = cat?.colorHex.orEmpty(),
+                    onToggle = { vm.toggleTodoDone(task.id, it) },
+                    onEdit = { editingTask = task },
+                    onDelete = { vm.deleteTodoTask(task.id) }
+                )
+            }
         }
-        item {
-            HabitCalendar(
-                habits = state.habits,
-                logs = state.habitLogs,
-                mode = calendarMode,
-                onEditHabit = { editingHabit = it },
-                onDeleteHabit = { vm.deleteHabit(it.id) },
-                onToggleDate = { habit, date, done -> if (done) vm.markHabitDone(habit.id, date) else vm.unmarkHabitDone(habit.id, date) }
-            )
-        }
-        items(state.habits, key = { "habit_${it.id}" }) { habit ->
-            val cat = habit.categoryId?.let { categoryById[it] }
-            HabitRow(
-                habit = habit,
-                categoryLabel = cat?.name.orEmpty(),
-                categoryColor = cat?.colorHex.orEmpty(),
-                doneToday = doneTodayByHabitId[habit.id] != null,
-                dueToday = isHabitDueOnDate(habit, today),
-                streak = calculateHabitStreak(habit.id, state.habitLogs),
-                onToggleToday = { vm.toggleHabitDoneToday(habit.id, it) },
-                onEdit = { editingHabit = habit },
-                onDelete = { vm.deleteHabit(habit.id) }
-            )
-        }
+    } else {
+        LazyColumn(modifier = Modifier.background(Color(0xFF111111)).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                TaskStatsHeader(
+                    taskStats = state.taskStats,
+                    habitStats = state.habitStats,
+                    onTasksClick = { tasksWindow = TasksWindowV2.TASKS },
+                    onHabitsClick = {}
+                )
+            }
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { tasksWindow = TasksWindowV2.TASKS }
+                ) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Окно привычек", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Тапни по этому окну, чтобы перейти к задачам", color = Color(0xFF9E9E9E))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { showAddHabit = true }, modifier = Modifier.weight(1f)) { Text("+ Привычка") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { showCharts = true }, modifier = Modifier.weight(1f)) { Text("Графики") }
+                        }
+                    }
+                }
+            }
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Календарь привычек", color = Color.White, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip("Неделя", calendarMode == HabitCalendarModeV2.WEEK) { calendarMode = HabitCalendarModeV2.WEEK }
+                            FilterChip("Месяц", calendarMode == HabitCalendarModeV2.MONTH) { calendarMode = HabitCalendarModeV2.MONTH }
+                        }
+                    }
+                }
+            }
+            item {
+                HabitCalendar(
+                    habits = state.habits,
+                    logs = state.habitLogs,
+                    mode = calendarMode,
+                    onEditHabit = { editingHabit = it },
+                    onDeleteHabit = { vm.deleteHabit(it.id) },
+                    onToggleDate = { habit, date, done -> if (done) vm.markHabitDone(habit.id, date) else vm.unmarkHabitDone(habit.id, date) }
+                )
+            }
+            items(state.habits, key = { "habit_${it.id}" }) { habit ->
+                HabitRow(
+                    habit = habit,
+                    doneToday = doneTodayByHabitId[habit.id] != null,
+                    dueToday = isHabitDueOnDate(habit, today),
+                    streak = calculateHabitStreak(habit.id, state.habitLogs),
+                    onToggleToday = { vm.toggleHabitDoneToday(habit.id, it) },
+                    onEdit = { editingHabit = habit },
+                    onDelete = { vm.deleteHabit(habit.id) }
+                )
+            }
         }
     }
     if (showCharts) {
@@ -263,19 +305,42 @@ private fun AllTasksWindowV2(
     categoryById: Map<Long, TaskCategoryEntity>,
     filter: TaskFilterV2,
     onFilterChange: (TaskFilterV2) -> Unit,
+    categoryFilterId: Long?,
+    onCategoryFilterChange: (Long?) -> Unit,
     onBack: () -> Unit,
     onEdit: (TodoTaskEntity) -> Unit,
     onToggle: (TodoTaskEntity, Boolean) -> Unit,
     onDelete: (TodoTaskEntity) -> Unit
 ) {
-    val filteredTasks = remember(tasks, filter) {
+    val categoryOptions = remember(categoryById) {
+        categoryById.values.sortedBy { it.name.lowercase() }
+    }
+    var showFilters by rememberSaveable { mutableStateOf(false) }
+    val statusFilterLabel = when (filter) {
+        TaskFilterV2.ALL -> "Все"
+        TaskFilterV2.OPEN -> "Открытые"
+        TaskFilterV2.DONE -> "Выполненные"
+        TaskFilterV2.OVERDUE -> "Просроченные"
+    }
+    val categoryFilterLabel = when (categoryFilterId) {
+        null -> "Все категории"
+        UNCATEGORIZED_TASK_FILTER_ID -> "Без категории"
+        else -> categoryById[categoryFilterId]?.name ?: "Категория"
+    }
+    val filteredTasks = remember(tasks, filter, categoryFilterId) {
         tasks.filter {
-            when (filter) {
+            val matchesStatus = when (filter) {
                 TaskFilterV2.ALL -> true
                 TaskFilterV2.OPEN -> !it.isDone
                 TaskFilterV2.DONE -> it.isDone
                 TaskFilterV2.OVERDUE -> !it.isDone && (it.deadlineAtMillis ?: Long.MAX_VALUE) < System.currentTimeMillis()
             }
+            val matchesCategory = when (categoryFilterId) {
+                null -> true
+                UNCATEGORIZED_TASK_FILTER_ID -> it.categoryId == null
+                else -> it.categoryId == categoryFilterId
+            }
+            matchesStatus && matchesCategory
         }
     }
     LazyColumn(
@@ -291,14 +356,45 @@ private fun AllTasksWindowV2(
                         Button(onClick = onBack) { Text("Назад") }
                         Text("Все задачи", color = Color.White, fontWeight = FontWeight.Bold)
                     }
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        contentPadding = PaddingValues(horizontal = 2.dp)
-                    ) {
-                        item { FilterChip("Все", filter == TaskFilterV2.ALL) { onFilterChange(TaskFilterV2.ALL) } }
-                        item { FilterChip("Открытые", filter == TaskFilterV2.OPEN) { onFilterChange(TaskFilterV2.OPEN) } }
-                        item { FilterChip("Выполненные", filter == TaskFilterV2.DONE) { onFilterChange(TaskFilterV2.DONE) } }
-                        item { FilterChip("Просроченные", filter == TaskFilterV2.OVERDUE) { onFilterChange(TaskFilterV2.OVERDUE) } }
+                    Button(onClick = { showFilters = !showFilters }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (showFilters) "Скрыть фильтры" else "Фильтры")
+                    }
+                    Text(
+                        "Сейчас: $statusFilterLabel • $categoryFilterLabel",
+                        color = Color(0xFF9E9E9E)
+                    )
+                    if (showFilters) {
+                        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF202020))) {
+                            Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    contentPadding = PaddingValues(horizontal = 2.dp)
+                                ) {
+                                    item { FilterChip("Все", filter == TaskFilterV2.ALL) { onFilterChange(TaskFilterV2.ALL) } }
+                                    item { FilterChip("Открытые", filter == TaskFilterV2.OPEN) { onFilterChange(TaskFilterV2.OPEN) } }
+                                    item { FilterChip("Выполненные", filter == TaskFilterV2.DONE) { onFilterChange(TaskFilterV2.DONE) } }
+                                    item { FilterChip("Просроченные", filter == TaskFilterV2.OVERDUE) { onFilterChange(TaskFilterV2.OVERDUE) } }
+                                }
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    contentPadding = PaddingValues(horizontal = 2.dp)
+                                ) {
+                                    item { FilterChip("Все категории", categoryFilterId == null) { onCategoryFilterChange(null) } }
+                                    item {
+                                        FilterChip(
+                                            "Без категории",
+                                            categoryFilterId == UNCATEGORIZED_TASK_FILTER_ID
+                                        ) { onCategoryFilterChange(UNCATEGORIZED_TASK_FILTER_ID) }
+                                    }
+                                    items(categoryOptions, key = { "task_category_filter_${it.id}" }) { category ->
+                                        FilterChip(
+                                            category.name,
+                                            categoryFilterId == category.id
+                                        ) { onCategoryFilterChange(category.id) }
+                                    }
+                                }
+                            }
+                        }
                     }
                     Text("Свайп вправо: выполнить. Свайп влево: удалить.", color = Color(0xFF9E9E9E))
                 }
@@ -333,9 +429,19 @@ private fun FilterChip(text: String, active: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun TaskStatsHeader(taskStats: TaskStats, habitStats: HabitStats) {
+private fun TaskStatsHeader(
+    taskStats: TaskStats,
+    habitStats: HabitStats,
+    onTasksClick: () -> Unit,
+    onHabitsClick: () -> Unit
+) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2A1D)), modifier = Modifier.weight(1f)) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2A1D)),
+            modifier = Modifier
+                .weight(1f)
+                .clickable(onClick = onTasksClick)
+        ) {
             Column(Modifier.padding(10.dp)) {
                 Text("Задачи", color = Color(0xFF9FE8B5), fontWeight = FontWeight.Bold)
                 Text("${taskStats.completed}/${taskStats.total}", color = Color.White)
@@ -343,7 +449,12 @@ private fun TaskStatsHeader(taskStats: TaskStats, habitStats: HabitStats) {
                 Text("Просрочено ${taskStats.overdue}", color = Color(0xFFFF8A8A))
             }
         }
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2132)), modifier = Modifier.weight(1f)) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2132)),
+            modifier = Modifier
+                .weight(1f)
+                .clickable(onClick = onHabitsClick)
+        ) {
             Column(Modifier.padding(10.dp)) {
                 Text("Привычки", color = Color(0xFFA8CCFF), fontWeight = FontWeight.Bold)
                 Text("Сегодня ${habitStats.completedToday}/${habitStats.dueToday}", color = Color.White)
@@ -439,7 +550,7 @@ private fun TodoTaskCard(task: TodoTaskEntity, categoryName: String, categoryCol
 }
 
 @Composable
-private fun HabitRow(habit: HabitEntity, categoryLabel: String, categoryColor: String, doneToday: Boolean, dueToday: Boolean, streak: Int, onToggleToday: (Boolean) -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+private fun HabitRow(habit: HabitEntity, doneToday: Boolean, dueToday: Boolean, streak: Int, onToggleToday: (Boolean) -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -454,13 +565,6 @@ private fun HabitRow(habit: HabitEntity, categoryLabel: String, categoryColor: S
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Серия: $streak", color = Color(0xFFA8CCFF))
                 Text(if (dueToday) "Нужно сегодня" else "Не запланировано сегодня", color = if (dueToday) Color(0xFFFFD166) else Color(0xFFBDBDBD))
-            }
-            if (categoryLabel.isNotBlank()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ColorDot(categoryColor)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Категория: $categoryLabel", color = Color(0xFFBDBDBD))
-                }
             }
             Text("Периодичность: ${habitFrequencyLabel(habit)}", color = Color(0xFFBDBDBD))
         }
@@ -719,10 +823,9 @@ private fun TodoTaskDialog(title: String, categories: List<TaskCategoryEntity>, 
 }
 
 @Composable
-private fun HabitDialog(title: String, categories: List<TaskCategoryEntity>, initialHabit: HabitEntity?, onDismiss: () -> Unit, onConfirm: (String, String, Long?, String, Int, String, Boolean) -> Unit) {
+private fun HabitDialog(title: String, initialHabit: HabitEntity?, onDismiss: () -> Unit, onConfirm: (String, String, String, Int, String, Boolean) -> Unit) {
     var habitTitle by rememberSaveable(initialHabit?.id) { mutableStateOf(initialHabit?.title.orEmpty()) }
     var note by rememberSaveable(initialHabit?.id) { mutableStateOf(initialHabit?.note.orEmpty()) }
-    var selectedCategoryId by rememberSaveable(initialHabit?.id) { mutableStateOf(initialHabit?.categoryId) }
     var frequency by rememberSaveable(initialHabit?.id) { mutableStateOf(initialHabit?.frequencyType ?: LifeGameViewModel.HABIT_DAILY) }
     var intervalDays by rememberSaveable(initialHabit?.id) { mutableStateOf((initialHabit?.intervalDays ?: 1).toString()) }
     var selectedWeekDays by rememberSaveable(initialHabit?.id) { mutableStateOf(initialHabit?.daysOfWeekCsv?.split(",")?.mapNotNull { it.trim().toIntOrNull() }?.toSet().orEmpty().ifEmpty { setOf(1, 2, 3, 4, 5, 6, 7) }) }
@@ -734,7 +837,6 @@ private fun HabitDialog(title: String, categories: List<TaskCategoryEntity>, ini
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(habitTitle, { habitTitle = it }, label = { Text("Название") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(note, { note = it }, label = { Text("Описание (необязательно)") }, modifier = Modifier.fillMaxWidth())
-                TaskCategoryPicker(categories, selectedCategoryId, { selectedCategoryId = it }, "Категория")
                 HabitFrequencyPicker(frequency, { frequency = it })
                 if (frequency == LifeGameViewModel.HABIT_WEEKLY) WeekDaysSelector(selectedWeekDays) { d -> selectedWeekDays = if (d in selectedWeekDays) selectedWeekDays - d else selectedWeekDays + d }
                 if (frequency == LifeGameViewModel.HABIT_INTERVAL) OutlinedTextField(intervalDays, { intervalDays = it.filter(Char::isDigit) }, label = { Text("Период в днях") }, modifier = Modifier.fillMaxWidth())
@@ -743,7 +845,7 @@ private fun HabitDialog(title: String, categories: List<TaskCategoryEntity>, ini
         },
         confirmButton = {
             Button(enabled = habitTitle.isNotBlank() && (frequency != LifeGameViewModel.HABIT_WEEKLY || selectedWeekDays.isNotEmpty()), onClick = {
-                onConfirm(habitTitle.trim(), note.trim(), selectedCategoryId, frequency, intervalDays.toIntOrNull()?.coerceAtLeast(1) ?: 1, selectedWeekDays.sorted().joinToString(","), remindersEnabled)
+                onConfirm(habitTitle.trim(), note.trim(), frequency, intervalDays.toIntOrNull()?.coerceAtLeast(1) ?: 1, selectedWeekDays.sorted().joinToString(","), remindersEnabled)
             }) { Text("Сохранить") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }

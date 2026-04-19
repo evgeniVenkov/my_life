@@ -38,6 +38,15 @@ interface LifeGameDao {
     @Query("SELECT * FROM categories ORDER BY name")
     fun observeCategories(): Flow<List<CategoryEntity>>
 
+    @Query(
+        "SELECT name, COUNT(*) AS usageCount FROM (" +
+            "SELECT TRIM(name) AS name FROM income_rows WHERE TRIM(name) != '' " +
+            "UNION ALL " +
+            "SELECT TRIM(category) AS name FROM expense_rows WHERE TRIM(category) != ''" +
+            ") GROUP BY name ORDER BY usageCount DESC, name COLLATE NOCASE ASC"
+    )
+    fun observeCategoryUsage(): Flow<List<CategoryUsageEntity>>
+
     @Query("SELECT * FROM debts ORDER BY id")
     fun observeDebts(): Flow<List<DebtEntity>>
 
@@ -118,6 +127,9 @@ interface LifeGameDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCategory(row: CategoryEntity)
+
+    @Query("INSERT OR IGNORE INTO categories(name, type) VALUES(:name, :type)")
+    suspend fun insertCategoryIfMissing(name: String, type: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertDebt(row: DebtEntity)

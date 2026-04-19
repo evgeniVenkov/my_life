@@ -36,7 +36,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MeAchievedItemEntity::class,
         MeFutureLetterEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 abstract class LifeGameDatabase : RoomDatabase() {
@@ -216,6 +216,11 @@ abstract class LifeGameDatabase : RoomDatabase() {
                 )
             }
         }
+        private val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `wim_hof_sessions` ADD COLUMN `holdDurationsCsv` TEXT NOT NULL DEFAULT ''")
+            }
+        }
 
         @Volatile
         private var INSTANCE: LifeGameDatabase? = null
@@ -237,7 +242,8 @@ abstract class LifeGameDatabase : RoomDatabase() {
                     MIGRATION_9_10,
                     MIGRATION_10_11,
                     MIGRATION_11_12,
-                    MIGRATION_12_13
+                    MIGRATION_12_13,
+                    MIGRATION_13_14
                 )
                     .fallbackToDestructiveMigration()
                     .build()

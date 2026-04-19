@@ -6,13 +6,15 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,7 +26,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
@@ -39,6 +43,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
@@ -64,9 +69,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.my_life_game.data.DebtEntity
@@ -134,19 +142,33 @@ private fun categoryTypeLabel(type: String): String = when (type) {
     else -> "Доход и расход"
 }
 
+private fun sortCategoriesByUsage(
+    categories: List<String>,
+    usageByCategory: Map<String, Int>
+): List<String> {
+    return categories
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .distinct()
+        .sortedWith(
+            compareByDescending<String> { usageByCategory[it.lowercase(Locale.ROOT)] ?: 0 }
+                .thenBy { it.lowercase(Locale.ROOT) }
+        )
+}
+
 @Composable
 fun LifeGameTheme(content: @Composable () -> Unit) {
     val colors = darkColorScheme(
-        primary = Color(0xFF1DB954),
-        onPrimary = Color(0xFF0C0C0C),
-        secondary = Color(0xFF57C7FF),
-        onSecondary = Color(0xFF0C0C0C),
-        background = Color(0xFF111111),
+        primary = Color(0xFF6BEAA9),
+        onPrimary = Color(0xFF071A13),
+        secondary = Color(0xFF7EC9FF),
+        onSecondary = Color(0xFF0A1721),
+        background = Color(0xFF0B1015),
         onBackground = Color(0xFFF2F2F2),
-        surface = Color(0xFF1A1A1A),
+        surface = Color(0xFF131A22),
         onSurface = Color(0xFFF2F2F2),
-        surfaceVariant = Color(0xFF2A2A2A),
-        onSurfaceVariant = Color(0xFFD4D4D4),
+        surfaceVariant = Color(0xFF1E2834),
+        onSurfaceVariant = Color(0xFFC2D3E8),
         error = Color(0xFFE04B4B),
         onError = Color.White
     )
@@ -188,19 +210,29 @@ fun LifeGameApp(viewModel: LifeGameViewModel) {
 
     Scaffold(
         snackbarHost = { SnackbarHost(host) },
-        containerColor = Color(0xFF111111),
+        containerColor = Color(0xFF0B1015),
         bottomBar = { BottomMenu(tab) { tab = it } }
     ) { p ->
         Column(
             Modifier
                 .padding(p)
                 .fillMaxSize()
-                .background(Color(0xFF111111))
+                .background(
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color(0xFF0B1015),
+                            Color(0xFF0F1620),
+                            Color(0xFF0A1219)
+                        )
+                    )
+                )
                 .padding(12.dp)
         ) {
             when (tab) {
-                BottomTab.HOME -> MainScreen(state, viewModel)
-                BottomTab.FINANCE -> {
+                BottomTab.HOME -> TabScreenShell("Основное", "Твой быстрый обзор месяца") {
+                    MainScreen(state, viewModel)
+                }
+                BottomTab.FINANCE -> TabScreenShell("Финансы", financeScreenSubtitle(financeSubScreen)) {
                     when (financeSubScreen) {
                         FinanceSubScreen.MAIN -> FinanceScreen(
                             state = state,
@@ -261,11 +293,21 @@ fun LifeGameApp(viewModel: LifeGameViewModel) {
                         )
                     }
                 }
-                BottomTab.TASKS -> TasksScreen(state, viewModel)
-                BottomTab.WIM_HOF -> WimHofScreen(state, viewModel)
-                BottomTab.GOALS -> GoalsScreen(state, viewModel)
-                BottomTab.ME -> MeScreen(state, viewModel)
-                BottomTab.TOOLS -> ToolsScreen(importLauncher::launch, exportLauncher::launch, permissionLauncher::launch)
+                BottomTab.TASKS -> TabScreenShell("Задачи", "План, фокус и ритм дня") {
+                    TasksScreen(state, viewModel)
+                }
+                BottomTab.WIM_HOF -> TabScreenShell("Вим Хоф", "Дыхание и холод для энергии") {
+                    WimHofScreen(state, viewModel)
+                }
+                BottomTab.GOALS -> TabScreenShell("Мечты и цели", "Двигаемся от желания к результату") {
+                    GoalsScreen(state, viewModel)
+                }
+                BottomTab.ME -> TabScreenShell("Я", "Идентичность, будущее и личная история") {
+                    MeScreen(state, viewModel)
+                }
+                BottomTab.TOOLS -> TabScreenShell("Сервис", "Импорт, экспорт и доступы") {
+                    ToolsScreen(importLauncher::launch, exportLauncher::launch, permissionLauncher::launch)
+                }
             }
         }
     }
@@ -273,36 +315,118 @@ fun LifeGameApp(viewModel: LifeGameViewModel) {
 
 @Composable
 private fun BottomMenu(current: BottomTab, onSelect: (BottomTab) -> Unit) {
-    Surface(color = Color(0xFF1A1A1A)) {
+    Surface(color = Color(0xFF0E151D)) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             BottomTab.entries.forEach { tab ->
-                TextButton(onClick = { onSelect(tab) }) {
-                    Icon(
-                        imageVector = when (tab) {
-                            BottomTab.HOME -> Icons.Default.Home
-                            BottomTab.FINANCE -> Icons.Default.Savings
-                            BottomTab.TASKS -> Icons.Default.Task
-                            BottomTab.WIM_HOF -> Icons.Default.Task
-                            BottomTab.GOALS -> Icons.Default.Flag
-                            BottomTab.ME -> Icons.Default.Person
-                            BottomTab.TOOLS -> Icons.Default.Build
-                        },
-                        contentDescription = tab.title,
-                        tint = if (tab == current) Color(0xFF1DB954) else Color.White,
-                        modifier = Modifier.size(28.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(tab.title, color = if (tab == current) Color(0xFF1DB954) else Color.White, fontSize = 13.sp)
+                val isSelected = tab == current
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (isSelected) Color(0xFF173A2A) else Color(0xFF1A2531),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isSelected) Color(0xFF6BEAA9) else Color(0xFF2B3A4B)
+                    ),
+                    modifier = Modifier.clickable { onSelect(tab) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = when (tab) {
+                                BottomTab.HOME -> Icons.Default.Home
+                                BottomTab.FINANCE -> Icons.Default.Savings
+                                BottomTab.TASKS -> Icons.Default.Task
+                                BottomTab.WIM_HOF -> Icons.Default.Task
+                                BottomTab.GOALS -> Icons.Default.Flag
+                                BottomTab.ME -> Icons.Default.Person
+                                BottomTab.TOOLS -> Icons.Default.Build
+                            },
+                            contentDescription = tab.title,
+                            tint = if (isSelected) Color(0xFF8BFFC5) else Color(0xFFC4D7EB),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            tab.title,
+                            color = if (isSelected) Color(0xFFDCFFE9) else Color(0xFFD5E0EC),
+                            fontSize = 12.sp
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun TabScreenShell(
+    title: String,
+    subtitle: String,
+    content: @Composable () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        brush = Brush.horizontalGradient(
+                            listOf(Color(0xFF18384E), Color(0xFF214631), Color(0xFF2D2E53))
+                        )
+                    )
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = title,
+                        color = Color(0xFFF3F9FF),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = subtitle,
+                        color = Color(0xFFC9DDF2),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(20.dp))
+                .border(1.dp, Color(0xFF233446), RoundedCornerShape(20.dp))
+                .background(Color(0xFF10171F))
+                .padding(10.dp)
+        ) {
+            content()
+        }
+    }
+}
+
+private fun financeScreenSubtitle(screen: FinanceSubScreen): String = when (screen) {
+    FinanceSubScreen.MAIN -> "Бюджет, категории и быстрые действия"
+    FinanceSubScreen.HISTORY -> "История операций по месяцу"
+    FinanceSubScreen.HISTORY_EDIT -> "Редактирование записи"
+    FinanceSubScreen.CATEGORIES -> "Настройка категорий доходов и расходов"
+    FinanceSubScreen.DEBTS -> "Долги, кредиты и обязательства"
+    FinanceSubScreen.CALENDAR -> "Календарь регулярных платежей"
+    FinanceSubScreen.ANALYTICS -> "Аналитика движения денег"
+    FinanceSubScreen.PROJECTS -> "Доходы и расходы по проектам"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -366,6 +490,7 @@ private fun CalendarScreen(state: UiState, vm: LifeGameViewModel, onBackToFinanc
     var category by remember(categoryOptions) { mutableStateOf(categoryOptions.firstOrNull().orEmpty()) }
     var amount by remember { mutableStateOf("") }
     var dayOfMonth by remember { mutableStateOf(LocalDate.now().dayOfMonth.toString()) }
+    var showAddPaymentForm by rememberSaveable { mutableStateOf(false) }
     val parsedAmount = amount.replace(',', '.').toDoubleOrNull()
     val parsedDay = dayOfMonth.toIntOrNull()
     val canAdd = category.isNotBlank() && parsedAmount != null && parsedDay != null
@@ -380,36 +505,42 @@ private fun CalendarScreen(state: UiState, vm: LifeGameViewModel, onBackToFinanc
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Добавить ежемесячный платеж", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                    CategoryPicker(
-                        label = "Категория",
-                        selected = category,
-                        options = categoryOptions,
-                        onSelect = { category = it }
-                    )
-                    OutlinedTextField(
-                        value = amount,
-                        onValueChange = { amount = it },
-                        label = { Text("Сумма") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = dayOfMonth,
-                        onValueChange = { dayOfMonth = it.filter(Char::isDigit) },
-                        label = { Text("День месяца (1-31)") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
                     Button(
-                        enabled = canAdd,
-                        onClick = {
-                            vm.addMonthlyPayment(
-                                title = category,
-                                amount = parsedAmount ?: 0.0,
-                                dayOfMonth = parsedDay ?: 1
-                            )
-                            amount = ""
-                            dayOfMonth = LocalDate.now().dayOfMonth.toString()
-                        }
-                    ) { Text("Добавить в календарь") }
+                        onClick = { showAddPaymentForm = !showAddPaymentForm }
+                    ) { Text(if (showAddPaymentForm) "Скрыть форму" else "Добавить платеж") }
+                    if (showAddPaymentForm) {
+                        CategoryPicker(
+                            label = "Категория",
+                            selected = category,
+                            options = categoryOptions,
+                            onSelect = { category = it }
+                        )
+                        OutlinedTextField(
+                            value = amount,
+                            onValueChange = { amount = it },
+                            label = { Text("Сумма") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = dayOfMonth,
+                            onValueChange = { dayOfMonth = it.filter(Char::isDigit) },
+                            label = { Text("День месяца (1-31)") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            enabled = canAdd,
+                            onClick = {
+                                vm.addMonthlyPayment(
+                                    title = category,
+                                    amount = parsedAmount ?: 0.0,
+                                    dayOfMonth = parsedDay ?: 1
+                                )
+                                amount = ""
+                                dayOfMonth = LocalDate.now().dayOfMonth.toString()
+                                showAddPaymentForm = false
+                            }
+                        ) { Text("Добавить в календарь") }
+                    }
                 }
             }
         }
@@ -674,6 +805,7 @@ private fun FinanceScreen(
                 it.type == LifeGameViewModel.CATEGORY_CREDIT
         }
         .map { it.name }
+        .let { sortCategoriesByUsage(it, state.categoryUsage) }
     val expenseCategories = state.categories
         .filter {
             it.type == LifeGameViewModel.CATEGORY_EXPENSE ||
@@ -683,6 +815,7 @@ private fun FinanceScreen(
                 it.type == LifeGameViewModel.CATEGORY_SAVINGS
         }
         .map { it.name }
+        .let { sortCategoriesByUsage(it, state.categoryUsage) }
     val expenseBucketsByCategory = state.expenses.associate { it.category.trim() to it.bucket.trim() }
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -751,63 +884,70 @@ private fun FinanceHistoryScreen(
     onOpenIncomeEdit: (Long) -> Unit,
     onOpenExpenseEdit: (Long) -> Unit
 ) {
-    val incomes = state.incomes.sortedByDescending { it.date }
-    val expenses = state.expenses.sortedByDescending { it.date }
-    val maxRows = maxOf(incomes.size, expenses.size)
+    val historyRows = remember(state.incomes, state.expenses) {
+        val incomeRows = state.incomes.map {
+            FinanceHistoryRow(
+                key = "income_${it.id}",
+                id = it.id,
+                date = it.date,
+                title = it.name,
+                amount = it.amount,
+                type = FinanceHistoryType.INCOME
+            )
+        }
+        val expenseRows = state.expenses.map {
+            FinanceHistoryRow(
+                key = "expense_${it.id}",
+                id = it.id,
+                date = it.date,
+                title = it.category,
+                amount = it.amount,
+                type = FinanceHistoryType.EXPENSE
+            )
+        }
+        (incomeRows + expenseRows).sortedWith(
+            compareByDescending<FinanceHistoryRow> { it.date }
+                .thenByDescending { it.id }
+        )
+    }
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { MonthSelector(state.months, state.currentMonthId, vm::selectMonth) }
         item { Button(onClick = onBackToFinance) { Text("Назад в финансы") } }
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Card(
-                    modifier = Modifier.weight(1f),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF171F28))) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Заработок", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                        Text("Дата | Наименование | Сумма", color = Color(0xFFBDBDBD), fontSize = 12.sp)
-                    }
-                }
-                Card(
-                    modifier = Modifier.weight(1f),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))
-                ) {
-                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Расход", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                        Text("Дата | Наименование | Сумма", color = Color(0xFFBDBDBD), fontSize = 12.sp)
-                    }
+                    Text(
+                        "Доход: %.2f ₽".format(historyRows.filter { it.type == FinanceHistoryType.INCOME }.sumOf { it.amount }),
+                        color = Color(0xFF4CD964)
+                    )
+                    Text(
+                        "Расход: %.2f ₽".format(historyRows.filter { it.type == FinanceHistoryType.EXPENSE }.sumOf { it.amount }),
+                        color = Color(0xFFE04B4B)
+                    )
                 }
             }
         }
-        if (maxRows == 0) {
+        item { FinanceHistoryTableHeader() }
+        if (historyRows.isEmpty()) {
             item { Text("История пуста", color = Color.White) }
         } else {
-            items(maxRows) { i ->
-                val income = incomes.getOrNull(i)
-                val expense = expenses.getOrNull(i)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    HistoryCell(
-                        modifier = Modifier.weight(1f),
-                        date = income?.date.orEmpty(),
-                        name = income?.name.orEmpty(),
-                        amount = income?.amount,
-                        onClick = income?.id?.let { { onOpenIncomeEdit(it) } }
-                    )
-                    HistoryCell(
-                        modifier = Modifier.weight(1f),
-                        date = expense?.date.orEmpty(),
-                        name = expense?.category.orEmpty(),
-                        amount = expense?.amount,
-                        onClick = expense?.id?.let { { onOpenExpenseEdit(it) } }
-                    )
-                }
+            itemsIndexed(historyRows, key = { _, row -> row.key }) { index, row ->
+                FinanceHistoryTableRow(
+                    row = row,
+                    index = index,
+                    onClick = {
+                        when (row.type) {
+                            FinanceHistoryType.INCOME -> onOpenIncomeEdit(row.id)
+                            FinanceHistoryType.EXPENSE -> onOpenExpenseEdit(row.id)
+                        }
+                    }
+                )
             }
         }
     }
@@ -1096,28 +1236,79 @@ private fun FinanceHistoryEditScreen(
     }
 }
 
+private enum class FinanceHistoryType {
+    INCOME,
+    EXPENSE
+}
+
+private data class FinanceHistoryRow(
+    val key: String,
+    val id: Long,
+    val date: String,
+    val title: String,
+    val amount: Double,
+    val type: FinanceHistoryType
+)
+
 @Composable
-private fun HistoryCell(
-    modifier: Modifier,
-    date: String,
-    name: String,
-    amount: Double?,
-    onClick: (() -> Unit)?
-) {
-    Card(
-        modifier = if (onClick != null) modifier.clickable(onClick = onClick) else modifier,
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))
-    ) {
-        if (date.isBlank() && name.isBlank() && amount == null) {
-            Spacer(Modifier.height(56.dp))
-        } else {
-            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(date, color = Color(0xFFBDBDBD), fontSize = 12.sp)
-                Text(name, color = Color.White)
-                Text("%.2f ₽".format(amount ?: 0.0), color = Color.White)
-            }
+private fun FinanceHistoryTableHeader() {
+    val scroll = rememberScrollState()
+    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1F2A36))) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(scroll)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Дата", color = Color(0xFFC8D8EA), fontWeight = FontWeight.SemiBold, modifier = Modifier.width(92.dp))
+            Text("Тип", color = Color(0xFFC8D8EA), fontWeight = FontWeight.SemiBold, modifier = Modifier.width(70.dp))
+            Text("Описание", color = Color(0xFFC8D8EA), fontWeight = FontWeight.SemiBold, modifier = Modifier.width(170.dp))
+            Text("Сумма", color = Color(0xFFC8D8EA), fontWeight = FontWeight.SemiBold, modifier = Modifier.width(110.dp))
         }
     }
+}
+
+@Composable
+private fun FinanceHistoryTableRow(
+    row: FinanceHistoryRow,
+    index: Int,
+    onClick: () -> Unit
+) {
+    val scroll = rememberScrollState()
+    val bg = if (index % 2 == 0) Color(0xFF151D26) else Color(0xFF111922)
+    val amountColor = if (row.type == FinanceHistoryType.INCOME) Color(0xFF4CD964) else Color(0xFFE04B4B)
+    val typeLabel = if (row.type == FinanceHistoryType.INCOME) "Доход" else "Расход"
+    Card(
+        colors = CardDefaults.cardColors(containerColor = bg),
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(scroll)
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(formatDateRu(row.date), color = Color(0xFFB9C6D4), modifier = Modifier.width(92.dp), fontSize = 12.sp)
+            Text(typeLabel, color = amountColor, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(70.dp), fontSize = 12.sp)
+            Text(row.title.ifBlank { "-" }, color = Color.White, modifier = Modifier.width(170.dp))
+            Text(
+                text = "${if (row.type == FinanceHistoryType.INCOME) "+" else "-"}%.2f ₽".format(row.amount),
+                color = amountColor,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.width(110.dp)
+            )
+        }
+    }
+}
+
+private fun formatDateRu(raw: String): String {
+    return runCatching {
+        LocalDate.parse(raw).format(java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+    }.getOrElse { raw }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1160,11 +1351,34 @@ private fun CategoryPicker(
 @Composable
 private fun AddIncomeRow(monthId: String, categories: List<String>, vm: LifeGameViewModel) {
     var category by remember(categories) { mutableStateOf(categories.firstOrNull().orEmpty()) }
+    var oneOffText by remember { mutableStateOf("") }
+    var useOneOff by rememberSaveable { mutableStateOf(false) }
     var amount by remember { mutableStateOf("") }
     val parsedAmount = amount.replace(',', '.').toDoubleOrNull()
+    val finalName = if (useOneOff) oneOffText.trim() else category.trim()
+    val isOneOff = useOneOff
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        CategoryPicker(label = "Категория", selected = category, options = categories, onSelect = { category = it })
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(
+                onClick = { useOneOff = false },
+                modifier = Modifier.weight(1f)
+            ) { Text("Из категории", color = if (!useOneOff) Color(0xFF1DB954) else Color(0xFFBDBDBD)) }
+            TextButton(
+                onClick = { useOneOff = true },
+                modifier = Modifier.weight(1f)
+            ) { Text("Разовый", color = if (useOneOff) Color(0xFF1DB954) else Color(0xFFBDBDBD)) }
+        }
+        if (!useOneOff) {
+            CategoryPicker(label = "Категория", selected = category, options = categories, onSelect = { category = it })
+        } else {
+            OutlinedTextField(
+                value = oneOffText,
+                onValueChange = { oneOffText = it },
+                label = { Text("Разовый пункт") },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         OutlinedTextField(
             value = amount,
             onValueChange = { amount = it },
@@ -1172,10 +1386,16 @@ private fun AddIncomeRow(monthId: String, categories: List<String>, vm: LifeGame
             modifier = Modifier.fillMaxWidth()
         )
         Button(
-            enabled = category.isNotBlank() && parsedAmount != null,
+            enabled = finalName.isNotBlank() && parsedAmount != null,
             onClick = {
-                vm.addIncome(monthId, category, parsedAmount ?: 0.0)
+                vm.addIncome(
+                    monthId = monthId,
+                    name = finalName,
+                    amount = parsedAmount ?: 0.0,
+                    addToCategories = !isOneOff
+                )
                 amount = ""
+                oneOffText = ""
             }
         ) { Text("Добавить доход") }
     }
@@ -1214,10 +1434,33 @@ private fun AddExpenseRow(
     vm: LifeGameViewModel
 ) {
     var category by remember(categories) { mutableStateOf(categories.firstOrNull().orEmpty()) }
+    var oneOffText by remember { mutableStateOf("") }
+    var useOneOff by rememberSaveable { mutableStateOf(false) }
     var amount by remember { mutableStateOf("") }
     val parsedAmount = amount.replace(',', '.').toDoubleOrNull()
+    val finalCategory = if (useOneOff) oneOffText.trim() else category.trim()
+    val isOneOff = useOneOff
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        CategoryPicker(label = "Категория", selected = category, options = categories, onSelect = { category = it })
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(
+                onClick = { useOneOff = false },
+                modifier = Modifier.weight(1f)
+            ) { Text("Из категории", color = if (!useOneOff) Color(0xFF1DB954) else Color(0xFFBDBDBD)) }
+            TextButton(
+                onClick = { useOneOff = true },
+                modifier = Modifier.weight(1f)
+            ) { Text("Разовый", color = if (useOneOff) Color(0xFF1DB954) else Color(0xFFBDBDBD)) }
+        }
+        if (!useOneOff) {
+            CategoryPicker(label = "Категория", selected = category, options = categories, onSelect = { category = it })
+        } else {
+            OutlinedTextField(
+                value = oneOffText,
+                onValueChange = { oneOffText = it },
+                label = { Text("Разовый пункт") },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         OutlinedTextField(
             value = amount,
             onValueChange = { amount = it },
@@ -1225,10 +1468,17 @@ private fun AddExpenseRow(
             modifier = Modifier.fillMaxWidth()
         )
         Button(onClick = {
-            val bucket = bucketsByCategory[category].orEmpty().ifBlank { "Прочее" }
-            vm.addExpense(monthId, category, parsedAmount ?: 0.0, bucket)
+            val bucket = bucketsByCategory[finalCategory].orEmpty().ifBlank { "Прочее" }
+            vm.addExpense(
+                monthId = monthId,
+                category = finalCategory,
+                amount = parsedAmount ?: 0.0,
+                bucket = bucket,
+                addToCategories = !isOneOff
+            )
             amount = ""
-        }, enabled = category.isNotBlank() && parsedAmount != null) { Text("Добавить расход") }
+            oneOffText = ""
+        }, enabled = finalCategory.isNotBlank() && parsedAmount != null) { Text("Добавить расход") }
     }
 }
 
@@ -1569,7 +1819,8 @@ private fun TasksScreen(state: UiState, vm: LifeGameViewModel) {
 
 private enum class DreamsTab(val title: String) {
     GOALS("Цели"),
-    WISHES("Желания")
+    WISHES("Желания"),
+    ARCHIVE("Архив")
 }
 
 private data class GoalGroupDef(
@@ -1587,7 +1838,9 @@ private val goalGroups = listOf(
 @Composable
 private fun GoalsScreen(state: UiState, vm: LifeGameViewModel) {
     var tab by rememberSaveable { mutableStateOf(DreamsTab.GOALS) }
-    var selectedGoalSection by rememberSaveable { mutableStateOf(LifeGameViewModel.GOAL_SECTION_MONTH) }
+    var showAddGoalForm by rememberSaveable { mutableStateOf(false) }
+    var showRewardDialog by rememberSaveable { mutableStateOf(false) }
+    var showSectionDialog by rememberSaveable { mutableStateOf(false) }
     var newGoalText by rememberSaveable { mutableStateOf("") }
     var newGoalReward by rememberSaveable { mutableStateOf("") }
     var selectedWishId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -1598,6 +1851,9 @@ private fun GoalsScreen(state: UiState, vm: LifeGameViewModel) {
     val normalizedGoals = state.goals.map { goal ->
         goal.copy(section = normalizeGoalSection(goal.section))
     }
+    val archivedGoals = normalizedGoals
+        .filter { it.section == LifeGameViewModel.GOAL_SECTION_ARCHIVE }
+        .sortedByDescending { it.id }
     val wishes = normalizedGoals
         .filter { it.section == LifeGameViewModel.GOAL_SECTION_WISH }
         .sortedBy { it.sortOrder }
@@ -1623,74 +1879,44 @@ private fun GoalsScreen(state: UiState, vm: LifeGameViewModel) {
         }
 
         if (tab == DreamsTab.GOALS) {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
-                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Новая цель", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        goalGroups.forEach { group ->
-                            TextButton(onClick = { selectedGoalSection = group.section }) {
-                                Text(
-                                    text = group.title,
-                                    color = if (selectedGoalSection == group.section) Color(0xFF1DB954) else Color(0xFFBDBDBD)
-                                )
-                            }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = newGoalText,
-                        onValueChange = { newGoalText = it },
-                        label = { Text("Текст цели") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = newGoalReward,
-                        onValueChange = { newGoalReward = it },
-                        label = { Text("Награда (опционально)") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    ExposedDropdownMenuBox(
-                        expanded = rewardMenuExpanded,
-                        onExpandedChange = { rewardMenuExpanded = it }
-                    ) {
+            if (!showAddGoalForm) {
+                Button(
+                    onClick = { showAddGoalForm = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Добавить новую цель") }
+            } else {
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Новая цель", color = Color.White, style = MaterialTheme.typography.titleMedium)
                         OutlinedTextField(
-                            value = selectedWish?.text ?: "Выбрать награду из желаний",
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("Из желаний (опционально)") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = rewardMenuExpanded) },
-                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                            value = newGoalText,
+                            onValueChange = { newGoalText = it },
+                            label = { Text("Текст цели") },
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        ExposedDropdownMenu(expanded = rewardMenuExpanded, onDismissRequest = { rewardMenuExpanded = false }) {
-                            if (wishOptions.isEmpty()) {
-                                DropdownMenuItem(text = { Text("Нет доступных желаний") }, onClick = { rewardMenuExpanded = false })
-                            } else {
-                                wishOptions.forEach { wish ->
-                                    DropdownMenuItem(
-                                        text = { Text(wish.text) },
-                                        onClick = {
-                                            selectedWishId = wish.id
-                                            newGoalReward = wish.text
-                                            rewardMenuExpanded = false
-                                        }
-                                    )
-                                }
+                        if (newGoalReward.isNotBlank()) {
+                            Text("Награда: $newGoalReward", color = Color(0xFF1DB954), fontSize = 12.sp)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { showRewardDialog = true }, modifier = Modifier.weight(1f)) { Text("Награда") }
+                            Button(
+                                enabled = newGoalText.isNotBlank(),
+                                onClick = { showSectionDialog = true },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Сохранить цель") }
+                        }
+                        TextButton(
+                            onClick = {
+                                showAddGoalForm = false
+                                showRewardDialog = false
+                                showSectionDialog = false
+                                rewardMenuExpanded = false
+                                newGoalText = ""
+                                newGoalReward = ""
+                                selectedWishId = null
                             }
-                        }
+                        ) { Text("Отмена") }
                     }
-                    Button(
-                        enabled = newGoalText.isNotBlank(),
-                        onClick = {
-                            vm.addGoal(
-                                section = selectedGoalSection,
-                                text = newGoalText,
-                                reward = newGoalReward
-                            )
-                            newGoalText = ""
-                            newGoalReward = ""
-                            selectedWishId = null
-                            rewardMenuExpanded = false
-                        }
-                    ) { Text("Добавить цель") }
                 }
             }
 
@@ -1702,16 +1928,13 @@ private fun GoalsScreen(state: UiState, vm: LifeGameViewModel) {
                     title = group.title,
                     section = group.section,
                     goals = groupGoals,
-                    onToggleDone = { goal, done ->
-                        vm.saveGoal(goal.copy(done = done, section = group.section))
-                    },
-                    onDelete = vm::deleteGoal,
-                    onReorder = vm::reorderGoalsInSection,
+                    onComplete = { goal -> vm.archiveGoal(goal.id) },
+                    onSave = vm::saveGoal,
                     onMoveToMonth = vm::moveGoalToSection,
                     onMoveBackFromMonth = vm::moveGoalBackFromMonth
                 )
             }
-        } else {
+        } else if (tab == DreamsTab.WISHES) {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Новое желание", color = Color.White, style = MaterialTheme.typography.titleMedium)
@@ -1746,7 +1969,11 @@ private fun GoalsScreen(state: UiState, vm: LifeGameViewModel) {
                             Checkbox(
                                 checked = wish.done,
                                 onCheckedChange = { done ->
-                                    vm.saveGoal(wish.copy(done = done, section = LifeGameViewModel.GOAL_SECTION_WISH))
+                                    if (done) {
+                                        vm.archiveGoal(wish.id)
+                                    } else {
+                                        vm.saveGoal(wish.copy(done = false, section = LifeGameViewModel.GOAL_SECTION_WISH))
+                                    }
                                 }
                             )
                             Text(
@@ -1761,7 +1988,159 @@ private fun GoalsScreen(state: UiState, vm: LifeGameViewModel) {
                     }
                 }
             }
+        } else {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Архив мечт и целей", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                    Text("Если отметили случайно, можно вернуть запись обратно.", color = Color(0xFFBDBDBD), fontSize = 12.sp)
+                }
+            }
+            if (archivedGoals.isEmpty()) {
+                Text("Архив пока пуст", color = Color(0xFFBDBDBD))
+            } else {
+                archivedGoals.forEach { goal ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Checkbox(
+                                checked = true,
+                                onCheckedChange = { checked ->
+                                    if (!checked) vm.restoreGoalFromArchive(goal.id)
+                                }
+                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(goal.text, color = Color(0xFF8F8F8F))
+                                Text("Из раздела: ${goalSectionTitle(normalizeGoalSection(goal.previousSection))}", color = Color(0xFF7DB1FF), fontSize = 11.sp)
+                                if (goal.reward.isNotBlank()) {
+                                    Text("Награда: ${goal.reward}", color = Color(0xFF1DB954), fontSize = 12.sp)
+                                }
+                            }
+                            TextButton(onClick = { vm.restoreGoalFromArchive(goal.id) }) {
+                                Text("Вернуть")
+                            }
+                            IconButton(onClick = { vm.deleteGoal(goal.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "delete archived goal", tint = Color(0xFFE04B4B))
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    if (showRewardDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showRewardDialog = false
+                rewardMenuExpanded = false
+            },
+            title = { Text("Награда для цели") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExposedDropdownMenuBox(
+                        expanded = rewardMenuExpanded,
+                        onExpandedChange = { rewardMenuExpanded = it }
+                    ) {
+                        OutlinedTextField(
+                            value = selectedWish?.text ?: "Выбрать из желаний",
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Из желаний (опционально)") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = rewardMenuExpanded) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(expanded = rewardMenuExpanded, onDismissRequest = { rewardMenuExpanded = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Без выбора") },
+                                onClick = {
+                                    selectedWishId = null
+                                    rewardMenuExpanded = false
+                                }
+                            )
+                            if (wishOptions.isEmpty()) {
+                                DropdownMenuItem(text = { Text("Нет доступных желаний") }, onClick = { rewardMenuExpanded = false })
+                            } else {
+                                wishOptions.forEach { wish ->
+                                    DropdownMenuItem(
+                                        text = { Text(wish.text) },
+                                        onClick = {
+                                            selectedWishId = wish.id
+                                            newGoalReward = wish.text
+                                            rewardMenuExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = newGoalReward,
+                        onValueChange = {
+                            newGoalReward = it
+                            if (selectedWish?.text != it) selectedWishId = null
+                        },
+                        label = { Text("Или вписать награду вручную") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showRewardDialog = false }) { Text("Готово") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showRewardDialog = false
+                    rewardMenuExpanded = false
+                }) { Text("Закрыть") }
+            }
+        )
+    }
+
+    if (showSectionDialog) {
+        AlertDialog(
+            onDismissRequest = { showSectionDialog = false },
+            title = { Text("Куда сохранить цель?") },
+            text = { Text("Выбери раздел для новой цели.") },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = {
+                        vm.addGoal(section = LifeGameViewModel.GOAL_SECTION_SMALL, text = newGoalText, reward = newGoalReward)
+                        showSectionDialog = false
+                        showAddGoalForm = false
+                        rewardMenuExpanded = false
+                        newGoalText = ""
+                        newGoalReward = ""
+                        selectedWishId = null
+                    }) { Text("Мелкая") }
+                    TextButton(onClick = {
+                        vm.addGoal(section = LifeGameViewModel.GOAL_SECTION_MONTH, text = newGoalText, reward = newGoalReward)
+                        showSectionDialog = false
+                        showAddGoalForm = false
+                        rewardMenuExpanded = false
+                        newGoalText = ""
+                        newGoalReward = ""
+                        selectedWishId = null
+                    }) { Text("На месяц") }
+                    TextButton(onClick = {
+                        vm.addGoal(section = LifeGameViewModel.GOAL_SECTION_GLOBAL, text = newGoalText, reward = newGoalReward)
+                        showSectionDialog = false
+                        showAddGoalForm = false
+                        rewardMenuExpanded = false
+                        newGoalText = ""
+                        newGoalReward = ""
+                        selectedWishId = null
+                    }) { Text("Глобальная") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSectionDialog = false }) { Text("Отмена") }
+            }
+        )
     }
 }
 
@@ -1770,117 +2149,114 @@ private fun GoalGroupBlock(
     title: String,
     section: String,
     goals: List<GoalEntity>,
-    onToggleDone: (GoalEntity, Boolean) -> Unit,
-    onDelete: (Long) -> Unit,
-    onReorder: (String, List<Long>) -> Unit,
+    onComplete: (GoalEntity) -> Unit,
+    onSave: (GoalEntity) -> Unit,
     onMoveToMonth: (Long, String) -> Unit,
     onMoveBackFromMonth: (Long) -> Unit
 ) {
-    var orderedIds by remember(goals) { mutableStateOf(goals.map { it.id }) }
-    val goalById = remember(goals) { goals.associateBy { it.id } }
-    val orderedGoals = orderedIds.mapNotNull { goalById[it] }
-    val originalIds = remember(goals) { goals.map { it.id } }
+    var actionGoal by remember { mutableStateOf<GoalEntity?>(null) }
+    var editingGoal by remember { mutableStateOf<GoalEntity?>(null) }
+    var editingText by remember { mutableStateOf("") }
 
     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, color = Color.White, style = MaterialTheme.typography.titleMedium)
-            if (orderedGoals.isEmpty()) {
+            if (goals.isEmpty()) {
                 Text("Пока пусто", color = Color(0xFFBDBDBD))
             } else {
-                orderedGoals.forEach { goal ->
-                    var dragAccumulator by remember(goal.id) { mutableStateOf(0f) }
-                    val dragState = rememberDraggableState { delta ->
-                        dragAccumulator += delta
-                        val currentIndex = orderedIds.indexOf(goal.id)
-                        if (currentIndex < 0) return@rememberDraggableState
-                        if (dragAccumulator > 36f && currentIndex < orderedIds.lastIndex) {
-                            orderedIds = swapIds(orderedIds, currentIndex, currentIndex + 1)
-                            dragAccumulator = 0f
-                        } else if (dragAccumulator < -36f && currentIndex > 0) {
-                            orderedIds = swapIds(orderedIds, currentIndex, currentIndex - 1)
-                            dragAccumulator = 0f
-                        }
-                    }
+                goals.forEach { goal ->
                     Card(
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF232323)),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { actionGoal = goal }
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Checkbox(checked = goal.done, onCheckedChange = { done -> onToggleDone(goal, done) })
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = goal.text,
-                                    color = if (goal.done) Color(0xFF8F8F8F) else Color.White
-                                )
-                                if (goal.reward.isNotBlank()) {
-                                    Text("Награда: ${goal.reward}", color = Color(0xFF1DB954), fontSize = 12.sp)
-                                }
-                                Text("Тяни за значок справа", color = Color(0xFF8F8F8F), fontSize = 11.sp)
-                            }
-                            Text(
-                                text = "\u2630",
-                                color = Color(0xFFBDBDBD),
-                                fontSize = 18.sp,
-                                modifier = Modifier
-                                    .draggable(
-                                        state = dragState,
-                                        orientation = Orientation.Vertical,
-                                        onDragStopped = {
-                                            if (orderedIds != originalIds) onReorder(section, orderedIds)
-                                            dragAccumulator = 0f
-                                        }
-                                    )
-                                    .padding(horizontal = 4.dp)
-                            )
-                            if (section != LifeGameViewModel.GOAL_SECTION_MONTH && section != LifeGameViewModel.GOAL_SECTION_WISH) {
-                                Text(
-                                    text = "В месяц",
-                                    color = Color(0xFF1DB954),
-                                    fontSize = 10.sp,
-                                    modifier = Modifier
-                                        .clickable { onMoveToMonth(goal.id, LifeGameViewModel.GOAL_SECTION_MONTH) }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                                )
-                            }
-                            if (section == LifeGameViewModel.GOAL_SECTION_MONTH) {
-                                Text(
-                                    text = "Назад",
-                                    color = Color(0xFF57C7FF),
-                                    fontSize = 10.sp,
-                                    modifier = Modifier
-                                        .clickable { onMoveBackFromMonth(goal.id) }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                                )
-                            }
-                            IconButton(onClick = { onDelete(goal.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "delete goal", tint = Color(0xFFE04B4B))
-                            }
+                            Text(goal.text, color = Color.White)
                         }
                     }
                 }
             }
         }
     }
-}
 
-private fun swapIds(ids: List<Long>, from: Int, to: Int): List<Long> {
-    if (from == to || from !in ids.indices || to !in ids.indices) return ids
-    val mutable = ids.toMutableList()
-    val item = mutable.removeAt(from)
-    mutable.add(to, item)
-    return mutable
+    actionGoal?.let { goal ->
+        AlertDialog(
+            onDismissRequest = { actionGoal = null },
+            title = { Text("Действие с целью") },
+            text = { Text(goal.text) },
+            confirmButton = {
+                TextButton(onClick = {
+                    editingGoal = goal
+                    editingText = goal.text
+                    actionGoal = null
+                }) { Text("Редактировать") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        onComplete(goal)
+                        actionGoal = null
+                    }) { Text("Выполнить") }
+                    TextButton(onClick = { actionGoal = null }) { Text("Отмена") }
+                }
+            }
+        )
+    }
+
+    editingGoal?.let { goal ->
+        val normalizedSection = normalizeGoalSection(section)
+        AlertDialog(
+            onDismissRequest = { editingGoal = null },
+            title = { Text("Редактирование цели") },
+            text = {
+                OutlinedTextField(
+                    value = editingText,
+                    onValueChange = { editingText = it },
+                    label = { Text("Текст цели") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = editingText.isNotBlank(),
+                    onClick = {
+                        onSave(goal.copy(text = editingText.trim()))
+                        editingGoal = null
+                    }
+                ) { Text("Сохранить") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (normalizedSection != LifeGameViewModel.GOAL_SECTION_MONTH && normalizedSection != LifeGameViewModel.GOAL_SECTION_WISH) {
+                        TextButton(onClick = {
+                            onMoveToMonth(goal.id, LifeGameViewModel.GOAL_SECTION_MONTH)
+                            editingGoal = null
+                        }) { Text("В цели на месяц") }
+                    }
+                    if (normalizedSection == LifeGameViewModel.GOAL_SECTION_MONTH) {
+                        TextButton(onClick = {
+                            onMoveBackFromMonth(goal.id)
+                            editingGoal = null
+                        }) { Text("Вернуть обратно") }
+                    }
+                    TextButton(onClick = { editingGoal = null }) { Text("Отмена") }
+                }
+            }
+        )
+    }
 }
 
 private fun normalizeGoalSection(section: String): String {
     val key = section.trim().lowercase(Locale.getDefault())
     return when {
         "жел" in key || "wish" in key -> LifeGameViewModel.GOAL_SECTION_WISH
+        "арх" in key || "archive" in key -> LifeGameViewModel.GOAL_SECTION_ARCHIVE
         "мел" in key || "small" in key -> LifeGameViewModel.GOAL_SECTION_SMALL
         "месяц" in key || "month" in key -> LifeGameViewModel.GOAL_SECTION_MONTH
         "глоб" in key || "global" in key -> LifeGameViewModel.GOAL_SECTION_GLOBAL
@@ -1894,6 +2270,7 @@ private fun goalSectionTitle(section: String): String = when (section) {
     LifeGameViewModel.GOAL_SECTION_MONTH -> "на этот месяц"
     LifeGameViewModel.GOAL_SECTION_GLOBAL -> "глобальные"
     LifeGameViewModel.GOAL_SECTION_WISH -> "желания"
+    LifeGameViewModel.GOAL_SECTION_ARCHIVE -> "архив"
     else -> "глобальные"
 }
 

@@ -44,9 +44,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.YearMonth
+import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 
@@ -82,6 +84,7 @@ data class UiState(
     val habitStats: HabitStats = HabitStats(),
     val totalSavings: Double = 0.0,
     val savingsByCategory: List<SavingsByCategoryEntity> = emptyList(),
+    val categoryUsage: Map<String, Int> = emptyMap(),
     val message: String = ""
 )
 
@@ -123,6 +126,8 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         const val GOAL_SECTION_MONTH = "На месяц"
         const val GOAL_SECTION_GLOBAL = "Глобальные"
         const val GOAL_SECTION_WISH = "Желания"
+        const val GOAL_SECTION_ARCHIVE = "Архив"
+        const val ME_VISION_LOCK_MONTHS = 6L
     }
 
     private val monthFlow = combine(dao.observeMonths(), selectedMonth) { months, selected ->
@@ -220,7 +225,15 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         WimHofBlock(sessions, coldShowerLogs)
     }
 
-    private val baseUiStateNoMeFlow = combine(monthScopedFlow, globalA, globalB, projectFlow, tasksHabitsFlow) { m, a, b, p, th ->
+    private val categoryUsageFlow = dao.observeCategoryUsage()
+
+    private val baseUiStateNoMeFlow = combine(
+        monthScopedFlow,
+        globalA,
+        globalB,
+        projectFlow,
+        tasksHabitsFlow
+    ) { m, a, b, p, th ->
         if (selectedMonth.value.isEmpty() && m.months.isNotEmpty()) {
             selectedMonth.value = resolveDefaultMonthId(m.months, selectedMonth.value)
         }
@@ -253,7 +266,14 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    private val baseUiStateFlow = combine(baseUiStateNoMeFlow, meFlow) { base, me ->
+    private val baseUiStateWithCategoryUsageFlow = combine(baseUiStateNoMeFlow, categoryUsageFlow) { base, categoryUsageRows ->
+        val categoryUsage = categoryUsageRows.associate { row ->
+            row.name.trim().lowercase(Locale.ROOT) to row.usageCount
+        }
+        base.copy(categoryUsage = categoryUsage)
+    }
+
+    private val baseUiStateFlow = combine(baseUiStateWithCategoryUsageFlow, meFlow) { base, me ->
         base.copy(
             meVision = me.vision,
             meCurrentItems = me.currentItems,
@@ -445,6 +465,33 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
 
     fun saveGoal(row: GoalEntity) = launchIO { dao.upsertGoal(row) }
     fun deleteGoal(id: Long) = launchIO { dao.deleteGoal(id) }
+    fun archiveGoal(goalId: Long) = launchIO {
+        val goal = uiState.value.goals.firstOrNull { it.id == goalId } ?: return@launchIO
+        val currentSection = normalizeGoalSection(goal.section)
+        if (currentSection == GOAL_SECTION_ARCHIVE) return@launchIO
+        dao.upsertGoal(
+            goal.copy(
+                section = GOAL_SECTION_ARCHIVE,
+                previousSection = currentSection,
+                done = true
+            )
+        )
+    }
+    fun restoreGoalFromArchive(goalId: Long) = launchIO {
+        val goal = uiState.value.goals.firstOrNull { it.id == goalId } ?: return@launchIO
+        if (normalizeGoalSection(goal.section) != GOAL_SECTION_ARCHIVE) return@launchIO
+        val restoredSection = normalizeGoalSection(goal.previousSection).takeIf {
+            it != GOAL_SECTION_ARCHIVE
+        } ?: GOAL_SECTION_GLOBAL
+        val nextSortOrder = dao.getMaxGoalSortOrder(restoredSection) + 1
+        dao.upsertGoal(
+            goal.copy(
+                section = restoredSection,
+                done = false,
+                sortOrder = nextSortOrder
+            )
+        )
+    }
     fun reorderGoalsInSection(section: String, orderedIds: List<Long>) = launchIO {
         val normalizedSection = normalizeGoalSection(section)
         val goalsInSection = uiState.value.goals
@@ -492,23 +539,35 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
     fun saveIdentity(row: IdentityRowEntity) = launchIO { dao.upsertIdentityRow(row) }
     fun saveTrait(row: TraitEntity) = launchIO { dao.upsertTrait(row) }
     fun saveMeVision(text: String) = launchIO {
+        val now = System.currentTimeMillis()
+        val existing = uiState.value.meVision
+        if (existing != null) {
+            val unlockAt = Instant.ofEpochMilli(existing.updatedAtMillis)
+                .atZone(ZoneId.systemDefault())
+                .plusMonths(ME_VISION_LOCK_MONTHS)
+                .toInstant()
+                .toEpochMilli()
+            if (now < unlockAt) {
+                message.value = "Редактирование желаемого будущего доступно после ${formatDateFromMillis(unlockAt)}"
+                return@launchIO
+            }
+        }
         dao.upsertMeVision(
             MeVisionEntity(
                 id = 1,
                 text = text.trim(),
-                updatedAtMillis = System.currentTimeMillis()
+                updatedAtMillis = now
             )
         )
     }
 
-    fun addMeCurrentItem(text: String, periodicity: String) = launchIO {
+    fun addMeCurrentItem(text: String) = launchIO {
         val content = text.trim()
-        val period = periodicity.trim()
-        if (content.isBlank() || period.isBlank()) return@launchIO
+        if (content.isBlank()) return@launchIO
         dao.upsertMeCurrentItem(
             MeCurrentItemEntity(
                 text = content,
-                periodicity = period,
+                periodicity = "",
                 isActive = true,
                 createdAtMillis = System.currentTimeMillis(),
                 archivedAtMillis = null
@@ -659,20 +718,20 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         dao.upsertMainRow(MainRowEntity(monthId = monthId, title = title.trim(), sortOrder = uiState.value.mainRows.size + 1))
     }
 
-    fun addIncome(monthId: String, name: String, amount: Double) = launchIO {
+    fun addIncome(monthId: String, name: String, amount: Double, addToCategories: Boolean = true) = launchIO {
         if (!ensureMonthEditable(monthId)) return@launchIO
         val category = name.trim()
         if (category.isBlank()) return@launchIO
-        ensureCategoryForIncome(category)
+        if (addToCategories) ensureCategoryForIncome(category)
         dao.upsertIncomeRow(IncomeRowEntity(monthId = monthId, date = LocalDate.now().toString(), name = category, amount = amount))
         adjustDebtByCategory(category, amount)
     }
 
-    fun addExpense(monthId: String, category: String, amount: Double, bucket: String) = launchIO {
+    fun addExpense(monthId: String, category: String, amount: Double, bucket: String, addToCategories: Boolean = true) = launchIO {
         if (!ensureMonthEditable(monthId)) return@launchIO
         val cat = category.trim()
         if (cat.isBlank()) return@launchIO
-        ensureCategoryForExpense(cat)
+        if (addToCategories) ensureCategoryForExpense(cat)
         val categoryType = uiState.value.categories.firstOrNull { it.name.equals(cat, ignoreCase = true) }?.type
         val resolvedBucket = if (categoryType == CATEGORY_SAVINGS) "В накопления" else bucket
         dao.upsertExpenseRow(
@@ -744,10 +803,12 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         cyclesPlanned: Int,
         cyclesCompleted: Int,
         maxHoldSeconds: Int,
-        totalDurationSeconds: Int
+        totalDurationSeconds: Int,
+        holdDurationsCsv: String = ""
     ) = launchIO {
         val completed = cyclesCompleted.coerceAtLeast(0)
         if (completed == 0) return@launchIO
+        val normalizedHoldDurations = normalizeHoldDurationsCsv(holdDurationsCsv)
         dao.upsertWimHofSession(
             WimHofSessionEntity(
                 date = LocalDate.now().toString(),
@@ -755,10 +816,26 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
                 cyclesPlanned = cyclesPlanned.coerceAtLeast(completed),
                 cyclesCompleted = completed,
                 maxHoldSeconds = maxHoldSeconds.coerceAtLeast(0),
-                totalDurationSeconds = totalDurationSeconds.coerceAtLeast(0)
+                totalDurationSeconds = totalDurationSeconds.coerceAtLeast(0),
+                holdDurationsCsv = normalizedHoldDurations
             )
         )
         message.value = "Тренировка Вима Хофа сохранена"
+    }
+
+    fun updateWimHofSession(row: WimHofSessionEntity) = launchIO {
+        val normalizedHoldDurations = normalizeHoldDurationsCsv(row.holdDurationsCsv)
+        dao.upsertWimHofSession(
+            row.copy(
+                breathingSeconds = row.breathingSeconds.coerceAtLeast(1),
+                cyclesPlanned = row.cyclesPlanned.coerceAtLeast(1),
+                cyclesCompleted = row.cyclesCompleted.coerceIn(0, row.cyclesPlanned.coerceAtLeast(1)),
+                maxHoldSeconds = row.maxHoldSeconds.coerceAtLeast(0),
+                totalDurationSeconds = row.totalDurationSeconds.coerceAtLeast(0),
+                holdDurationsCsv = normalizedHoldDurations
+            )
+        )
+        message.value = "Результат Вима Хофа обновлен"
     }
 
     fun saveColdShowerLog(durationSeconds: Int) = launchIO {
@@ -894,15 +971,14 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
     private suspend fun syncCategoriesFromRows() {
         dao.fetchDistinctUsedCategories().forEach { cat ->
             val trimmed = cat.trim()
-            if (trimmed.isNotBlank() && uiState.value.categories.none { it.name == trimmed }) {
-                dao.upsertCategory(CategoryEntity(trimmed, CATEGORY_BOTH))
+            if (trimmed.isNotBlank()) {
+                dao.insertCategoryIfMissing(trimmed, CATEGORY_BOTH)
             }
         }
         dao.getDebtsSnapshot().forEach { debt ->
             val debtName = debt.name.trim()
             if (debtName.isBlank()) return@forEach
-            val current = uiState.value.categories.firstOrNull { it.name == debtName }
-            if (current == null) dao.upsertCategory(CategoryEntity(debtName, CATEGORY_DEBT))
+            dao.insertCategoryIfMissing(debtName, CATEGORY_DEBT)
         }
     }
 
@@ -954,6 +1030,20 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
 
     private fun launchIO(block: suspend () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) { block() }
+    }
+
+    private fun formatDateFromMillis(millis: Long): String {
+        return Instant.ofEpochMilli(millis)
+            .atZone(ZoneId.systemDefault())
+            .toLocalDate()
+            .format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+    }
+
+    private fun normalizeHoldDurationsCsv(raw: String): String {
+        return raw
+            .split(',', ';', ' ')
+            .mapNotNull { token -> token.trim().toIntOrNull()?.coerceAtLeast(0) }
+            .joinToString(",")
     }
 
     private fun buildTaskStats(tasks: List<TodoTaskEntity>): TaskStats {
@@ -1023,6 +1113,7 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         val key = section.trim().lowercase(Locale.getDefault())
         return when {
             "жел" in key || "wish" in key -> GOAL_SECTION_WISH
+            "арх" in key || "archive" in key -> GOAL_SECTION_ARCHIVE
             "мел" in key || "small" in key -> GOAL_SECTION_SMALL
             "месяц" in key || "month" in key -> GOAL_SECTION_MONTH
             "глоб" in key || "global" in key -> GOAL_SECTION_GLOBAL
