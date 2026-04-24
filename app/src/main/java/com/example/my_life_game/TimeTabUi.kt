@@ -310,9 +310,11 @@ fun TimeScreen(state: UiState, vm: LifeGameViewModel) {
                     if (analyticsTotalsByActivity.isEmpty()) {
                         Text("Нет данных для диаграммы", color = Color(0xFFBDBDBD))
                     } else {
-                        analyticsTotalsByActivity.take(6).forEachIndexed { index, (activity, totalMinutes) ->
-                            val total = analyticsTotalsByActivity.take(6).sumOf { it.second }.coerceAtLeast(1)
-                            val percent = ((totalMinutes * 100.0) / total).toInt()
+                        val topActivities = analyticsTotalsByActivity.take(6)
+                        val totalTopMinutes = topActivities.sumOf { it.second }.coerceAtLeast(1)
+                        topActivities.forEachIndexed { index, (activity, totalMinutes) ->
+                            val percent = ((totalMinutes * 100.0) / totalTopMinutes).toInt()
+                            val hours = (totalMinutes / 60f * 10f).roundToInt() / 10f
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -322,7 +324,7 @@ fun TimeScreen(state: UiState, vm: LifeGameViewModel) {
                                     Box(modifier = Modifier.size(10.dp).background(donutColors[index % donutColors.size]))
                                     Text(activity, color = Color(0xFFD0D0D0))
                                 }
-                                Text("$percent%", color = Color(0xFFB9D8FF))
+                                Text("$percent% ($hours ч)", color = Color(0xFFB9D8FF))
                             }
                         }
                     }

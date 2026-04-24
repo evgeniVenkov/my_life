@@ -49,9 +49,15 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -62,6 +68,14 @@ import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
 import kotlin.system.exitProcess
 
 data class UiState(
@@ -101,6 +115,11 @@ data class UiState(
     val totalSavings: Double = 0.0,
     val savingsByCategory: List<SavingsByCategoryEntity> = emptyList(),
     val categoryUsage: Map<String, Int> = emptyMap(),
+    val appUsageDays: Int = 0,
+    val openRouterApiKey: String = "",
+    val openRouterModel: String = "",
+    val aiAdviceResponses: Map<String, String> = emptyMap(),
+    val aiAdviceLoadingKeys: Set<String> = emptySet(),
     val message: String = ""
 )
 
@@ -146,8 +165,14 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
     private val selectedMonth = MutableStateFlow("")
     private val message = MutableStateFlow("")
     private val dailyTimePrompt = MutableStateFlow<DailyTimePrompt?>(null)
+    private val appUsageDays = MutableStateFlow(0)
+    private val openRouterApiKey = MutableStateFlow("")
+    private val openRouterModel = MutableStateFlow("")
+    private val aiAdviceResponses = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val aiAdviceLoadingKeys = MutableStateFlow<Set<String>>(emptySet())
 
     companion object {
+        private const val DB_FILE_NAME = "life_game.db"
         const val CATEGORY_INCOME = "INCOME"
         const val CATEGORY_EXPENSE = "EXPENSE"
         const val CATEGORY_BOTH = "BOTH"
@@ -169,7 +194,29 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         const val ACHIEVEMENT_FRAME_GOLD = "GOLD"
         const val ME_VISION_LOCK_MONTHS = 6L
         private const val PREF_DAILY_TIME_PROMPT_SEEN_DATE = "daily_time_prompt_seen_date"
+        private const val PREF_APP_USAGE_LAST_OPEN_DATE = "app_usage_last_open_date"
+        private const val PREF_APP_USAGE_TOTAL_DAYS = "app_usage_total_days"
+        private const val PREF_OPENROUTER_API_KEY = "openrouter_api_key"
+        private const val PREF_OPENROUTER_MODEL = "openrouter_model"
+        private const val OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+        private const val DEFAULT_OPENROUTER_API_KEY = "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"
+        private const val DEFAULT_OPENROUTER_MODEL = "inclusionai/ling-2.6-flash:free"
+        private val APP_USAGE_ACHIEVEMENT_MILESTONES = listOf(100, 500, 1000)
     }
+
+    private val insecureTrustManager = object : X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+    }
+
+    private val insecureSslSocketFactory: SSLSocketFactory by lazy {
+        val context = SSLContext.getInstance("TLS")
+        context.init(null, arrayOf<TrustManager>(insecureTrustManager), SecureRandom())
+        context.socketFactory
+    }
+
+    private val insecureHostnameVerifier = HostnameVerifier { _, _ -> true }
 
     private val monthFlow = combine(dao.observeMonths(), selectedMonth) { months, selected ->
         val monthId = resolveDefaultMonthId(months, selected)
@@ -345,15 +392,42 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    val uiState: StateFlow<UiState> = combine(fullUiStateBaseFlow, dailyTimePrompt, message) { base, prompt, msg ->
-        base.copy(dailyTimePrompt = prompt, message = msg)
+    private val uiStateCoreFlow = combine(
+        fullUiStateBaseFlow,
+        dailyTimePrompt,
+        message,
+        appUsageDays
+    ) { base, prompt, msg, usageDays ->
+        base.copy(
+            dailyTimePrompt = prompt,
+            appUsageDays = usageDays,
+            message = msg
+        )
+    }
+
+    val uiState: StateFlow<UiState> = combine(
+        uiStateCoreFlow,
+        openRouterApiKey,
+        openRouterModel,
+        aiAdviceResponses,
+        aiAdviceLoadingKeys
+    ) { base, apiKey, model, responses, loadingKeys ->
+        base.copy(
+            openRouterApiKey = apiKey,
+            openRouterModel = model,
+            aiAdviceResponses = responses,
+            aiAdviceLoadingKeys = loadingKeys
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
 
     init {
         launchIO {
             seedIfNeeded()
             syncCategoriesFromRows()
+            loadAiSettings()
+            syncAppUsageDays()
             syncTrackedAchievements()
+            syncAppUsageMilestoneAchievements()
         }
     }
 
@@ -1075,13 +1149,14 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
     fun addQuestion() = launchIO { dao.upsertQuestion(QuestionEntity(question = "Новый вопрос")) }
     fun addIdentity(section: String) = launchIO { dao.upsertIdentityRow(IdentityRowEntity(section = section, text = "")) }
     fun addTrait(state: String) = launchIO { dao.upsertTrait(TraitEntity(state = state, text = "")) }
-    fun addMonthlyPayment(title: String, amount: Double, dayOfMonth: Int) = launchIO {
-        val trimmed = title.trim()
-        if (trimmed.isBlank()) return@launchIO
+    fun addMonthlyPayment(categoryName: String, amount: Double, dayOfMonth: Int) = launchIO {
+        val trimmedCategory = categoryName.trim()
+        if (trimmedCategory.isBlank()) return@launchIO
         val day = dayOfMonth.coerceIn(1, 31)
         dao.upsertMonthlyPayment(
             MonthlyPaymentEntity(
-                title = trimmed,
+                title = trimmedCategory,
+                categoryName = trimmedCategory,
                 amount = amount.coerceAtLeast(0.0),
                 dayOfMonth = day,
                 note = ""
@@ -1228,10 +1303,15 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun exportDatabaseBackup(context: Context, uri: Uri) = launchIO {
-        val dbFile = context.getDatabasePath("life_game.db")
+        val dbFile = context.getDatabasePath(DB_FILE_NAME)
         if (!dbFile.exists()) {
             message.value = "База не найдена"
             return@launchIO
+        }
+
+        // Flush WAL to make backup more consistent even under active app usage.
+        runCatching {
+            LifeGameDatabase.get(getApplication()).openHelper.writableDatabase.query("PRAGMA wal_checkpoint(FULL)").close()
         }
 
         val walFile = File(dbFile.parentFile, "${dbFile.name}-wal")
@@ -1255,7 +1335,7 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
 
     fun importDatabaseBackup(context: Context, uri: Uri) = launchIO {
         runCatching {
-            val dbFile = context.getDatabasePath("life_game.db")
+            val dbFile = context.getDatabasePath(DB_FILE_NAME)
             val dbDir = dbFile.parentFile ?: error("Не удалось получить каталог базы")
             if (!dbDir.exists()) dbDir.mkdirs()
 
@@ -1266,15 +1346,20 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
                     if (cursor.moveToFirst()) cursor.getString(0) else null
                 }.orEmpty()
                 .lowercase(Locale.ROOT)
+            val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.ROOT)
+            val isZipByMeta = backupName.endsWith(".zip") || "zip" in mime
 
-            if (backupName.endsWith(".zip")) {
-                restoreFromZip(context, uri, dbDir)
+            if (isZipByMeta) {
+                val restored = restoreFromZip(context, uri, dbDir, dbFile.name)
+                if (!restored) error("В zip не найден файл базы данных")
             } else {
+                // If extension/MIME is missing, try ZIP first; fallback to single .db file.
+                val restoredAsZip = runCatching { restoreFromZip(context, uri, dbDir, dbFile.name) }.getOrDefault(false)
+                if (restoredAsZip) return@runCatching
+                cleanupDatabaseFiles(dbDir, dbFile.name)
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(dbFile).use { output -> input.copyTo(output) }
                 } ?: error("Не удалось открыть файл бэкапа")
-                File(dbDir, "${dbFile.name}-wal").delete()
-                File(dbDir, "${dbFile.name}-shm").delete()
             }
         }.onFailure {
             message.value = "Импорт бэкапа не удался: ${it.message ?: "неизвестная ошибка"}"
@@ -1286,22 +1371,244 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
 
     fun clearMessage() { message.value = "" }
 
-    private fun restoreFromZip(context: Context, uri: Uri, dbDir: File) {
+    fun saveOpenRouterApiKey(rawKey: String) = launchIO {
+        val key = rawKey.trim()
+        prefs.edit().putString(PREF_OPENROUTER_API_KEY, key).apply()
+        openRouterApiKey.value = key
+        message.value = if (key.isBlank()) "API ключ OpenRouter очищен" else "API ключ OpenRouter сохранен"
+    }
+
+    fun saveOpenRouterModel(rawModel: String) = launchIO {
+        val model = rawModel.trim().ifBlank { DEFAULT_OPENROUTER_MODEL }
+        prefs.edit().putString(PREF_OPENROUTER_MODEL, model).apply()
+        openRouterModel.value = model
+        message.value = "Модель OpenRouter сохранена: $model"
+    }
+
+    fun requestAiAdvice(promptKey: String, promptText: String) = launchIO {
+        val key = (
+            openRouterApiKey.value.ifBlank {
+                prefs.getString(PREF_OPENROUTER_API_KEY, DEFAULT_OPENROUTER_API_KEY).orEmpty()
+            }
+        ).trim()
+        if (key.isBlank()) {
+            message.value = "Сначала укажи API ключ OpenRouter в разделе Сервис"
+            return@launchIO
+        }
+        val model = openRouterModel.value.ifBlank { prefs.getString(PREF_OPENROUTER_MODEL, DEFAULT_OPENROUTER_MODEL).orEmpty() }
+            .ifBlank { DEFAULT_OPENROUTER_MODEL }
+        aiAdviceLoadingKeys.value = aiAdviceLoadingKeys.value + promptKey
+
+        runCatching {
+            callOpenRouter(
+                apiKey = key,
+                model = model,
+                prompt = promptText
+            )
+        }.onSuccess { answer ->
+            aiAdviceResponses.value = aiAdviceResponses.value + (promptKey to answer)
+        }.onFailure { error ->
+            message.value = "Не удалось получить ответ AI: ${error.message ?: "неизвестная ошибка"}"
+        }
+
+        aiAdviceLoadingKeys.value = aiAdviceLoadingKeys.value - promptKey
+    }
+
+    fun setAppUsageDays(days: Int) = launchIO {
+        val normalized = days.coerceAtLeast(0)
+        val todayKey = LocalDate.now().toString()
+        prefs.edit()
+            .putInt(PREF_APP_USAGE_TOTAL_DAYS, normalized)
+            .putString(PREF_APP_USAGE_LAST_OPEN_DATE, todayKey)
+            .apply()
+        appUsageDays.value = normalized
+        syncAppUsageMilestoneAchievements()
+        message.value = "Дни использования обновлены: $normalized"
+    }
+
+    private suspend fun syncAppUsageDays() {
+        val todayKey = LocalDate.now().toString()
+        val lastOpenDate = prefs.getString(PREF_APP_USAGE_LAST_OPEN_DATE, "") ?: ""
+        val storedDays = prefs.getInt(PREF_APP_USAGE_TOTAL_DAYS, 0).coerceAtLeast(0)
+        val updatedDays = if (lastOpenDate == todayKey) {
+            storedDays
+        } else {
+            val next = storedDays + 1
+            prefs.edit()
+                .putString(PREF_APP_USAGE_LAST_OPEN_DATE, todayKey)
+                .putInt(PREF_APP_USAGE_TOTAL_DAYS, next)
+                .apply()
+            next
+        }
+        appUsageDays.value = updatedDays
+    }
+
+    private suspend fun syncAppUsageMilestoneAchievements() {
+        val totalDays = appUsageDays.value.coerceAtLeast(0)
+        if (totalDays <= 0) return
+
+        APP_USAGE_ACHIEVEMENT_MILESTONES.forEachIndexed { index, milestone ->
+            val title = "$milestone дней с приложением"
+            val description = "Зайти в приложение минимум $milestone разных дней. Сейчас: $totalDays."
+            val frame = when (index) {
+                0 -> ACHIEVEMENT_FRAME_BRONZE
+                1 -> ACHIEVEMENT_FRAME_SILVER
+                else -> ACHIEVEMENT_FRAME_GOLD
+            }
+            val existing = dao.getAchievementByTitle(title)
+            val achievedAt = if (totalDays >= milestone) (existing?.achievedAtMillis ?: System.currentTimeMillis()) else existing?.achievedAtMillis
+
+            val base = existing ?: AchievementEntity(
+                title = title,
+                description = description,
+                iconEmoji = "🔥",
+                frameStyle = frame
+            )
+            dao.upsertAchievement(
+                base.copy(
+                    title = title,
+                    description = description,
+                    frameStyle = frame,
+                    trackedHabitId = null,
+                    targetDays = 0,
+                    trackedSavingsTarget = 0.0,
+                    achievedAtMillis = achievedAt
+                )
+            )
+        }
+    }
+
+    private fun loadAiSettings() {
+        openRouterApiKey.value = prefs.getString(PREF_OPENROUTER_API_KEY, DEFAULT_OPENROUTER_API_KEY).orEmpty()
+        openRouterModel.value = prefs.getString(PREF_OPENROUTER_MODEL, DEFAULT_OPENROUTER_MODEL).orEmpty()
+    }
+
+    private fun callOpenRouter(apiKey: String, model: String, prompt: String): String {
+        val payload = JSONObject().apply {
+            put("model", model)
+            put(
+                "messages",
+                JSONArray().put(
+                    JSONObject().apply {
+                        put("role", "user")
+                        put("content", prompt)
+                    }
+                )
+            )
+        }
+
+        val conn = (URL(OPENROUTER_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            setRequestProperty("Authorization", "Bearer $apiKey")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("HTTP-Referer", "https://local.my-life-game")
+            setRequestProperty("X-Title", "My Life Game")
+            doOutput = true
+            connectTimeout = 20_000
+            readTimeout = 60_000
+        }
+
+        if (conn is HttpsURLConnection) {
+            conn.sslSocketFactory = insecureSslSocketFactory
+            conn.hostnameVerifier = insecureHostnameVerifier
+        }
+
+        return try {
+            conn.outputStream.use { out ->
+                out.write(payload.toString().toByteArray(Charsets.UTF_8))
+            }
+            val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+            val responseText = stream?.use { input ->
+                BufferedReader(InputStreamReader(input)).use { reader ->
+                    buildString {
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            append(line)
+                        }
+                    }
+                }
+            }.orEmpty()
+
+            if (conn.responseCode !in 200..299) {
+                val error = runCatching {
+                    JSONObject(responseText).optJSONObject("error")?.optString("message").orEmpty()
+                }.getOrDefault("")
+                throw IllegalStateException(
+                    if (error.isNotBlank()) "HTTP ${conn.responseCode}: $error" else "HTTP ${conn.responseCode}"
+                )
+            }
+
+            val root = JSONObject(responseText)
+            val content = root
+                .optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content")
+                .orEmpty()
+                .trim()
+            if (content.isBlank()) {
+                throw IllegalStateException("Пустой ответ модели")
+            }
+            content
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun restoreFromZip(context: Context, uri: Uri, dbDir: File, targetDbFileName: String): Boolean {
         context.contentResolver.openInputStream(uri)?.use { input ->
+            val tempDir = File(dbDir, "restore_tmp_${System.currentTimeMillis()}")
+            if (!tempDir.exists()) tempDir.mkdirs()
             ZipInputStream(input).use { zip ->
                 var entry = zip.nextEntry
                 while (entry != null) {
                     val name = File(entry.name).name
-                    if (name == "life_game.db" || name == "life_game.db-wal" || name == "life_game.db-shm") {
-                        val outFile = File(dbDir, name)
+                    val lower = name.lowercase(Locale.ROOT)
+                    if (!entry.isDirectory && (lower.endsWith(".db") || lower.endsWith(".db-wal") || lower.endsWith(".db-shm"))) {
+                        val outFile = File(tempDir, name)
                         FileOutputStream(outFile).use { output -> zip.copyTo(output) }
                     }
                     zip.closeEntry()
                     entry = zip.nextEntry
                 }
             }
+            val extracted = tempDir.listFiles().orEmpty()
+            val sourceDb = extracted.firstOrNull { it.name.equals(targetDbFileName, ignoreCase = true) }
+                ?: extracted.firstOrNull { it.name.lowercase(Locale.ROOT).endsWith(".db") }
+                ?: run {
+                    tempDir.deleteRecursively()
+                    return false
+                }
+
+            cleanupDatabaseFiles(dbDir, targetDbFileName)
+
+            val targetDb = File(dbDir, targetDbFileName)
+            sourceDb.copyTo(targetDb, overwrite = true)
+
+            val sourceWal = extracted.firstOrNull { it.name.equals("${sourceDb.name}-wal", ignoreCase = true) }
+            val sourceShm = extracted.firstOrNull { it.name.equals("${sourceDb.name}-shm", ignoreCase = true) }
+            if (sourceWal != null) {
+                sourceWal.copyTo(File(dbDir, "$targetDbFileName-wal"), overwrite = true)
+            }
+            if (sourceShm != null) {
+                sourceShm.copyTo(File(dbDir, "$targetDbFileName-shm"), overwrite = true)
+            }
+            tempDir.deleteRecursively()
         } ?: run {
             throw IllegalStateException("Не удалось открыть zip бэкап")
+        }
+        return true
+    }
+
+    private fun cleanupDatabaseFiles(dbDir: File, dbFileName: String) {
+        listOf(
+            File(dbDir, dbFileName),
+            File(dbDir, "$dbFileName-wal"),
+            File(dbDir, "$dbFileName-shm")
+        ).forEach { file ->
+            if (file.exists() && !file.delete()) {
+                throw IllegalStateException("Не удалось удалить файл ${file.name} перед восстановлением")
+            }
         }
     }
 

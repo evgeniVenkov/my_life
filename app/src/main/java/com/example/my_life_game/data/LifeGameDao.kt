@@ -107,6 +107,9 @@ interface LifeGameDao {
     @Query("SELECT * FROM achievements ORDER BY CASE WHEN achievedAtMillis IS NULL THEN 1 ELSE 0 END, achievedAtMillis DESC, createdAtMillis DESC, id DESC")
     fun observeAchievements(): Flow<List<AchievementEntity>>
 
+    @Query("SELECT * FROM achievements WHERE LOWER(TRIM(title)) = LOWER(TRIM(:title)) LIMIT 1")
+    suspend fun getAchievementByTitle(title: String): AchievementEntity?
+
     @Query("SELECT * FROM me_vision WHERE id = 1")
     fun observeMeVision(): Flow<MeVisionEntity?>
 

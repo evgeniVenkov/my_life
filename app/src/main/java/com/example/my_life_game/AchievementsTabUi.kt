@@ -286,6 +286,7 @@ fun AchievementsScreen(state: UiState, vm: LifeGameViewModel) {
                         achievement = achievement,
                         doneDaysByHabit = doneDaysByHabit,
                         totalSavings = state.totalSavings,
+                        appUsageDays = state.appUsageDays,
                         onClick = { selectedAchievementId = achievement.id }
                     )
                 }
@@ -324,17 +325,30 @@ private fun AchievementGridCard(
     achievement: AchievementEntity,
     doneDaysByHabit: Map<Long, Int>,
     totalSavings: Double,
+    appUsageDays: Int,
     onClick: () -> Unit
 ) {
     val isAchieved = achievement.achievedAtMillis != null
     val habitProgress = achievement.trackedHabitId?.let { doneDaysByHabit[it] ?: 0 }
     val targetDays = achievement.targetDays.coerceAtLeast(0)
+    val appUsageTargetDays = if (targetDays > 0) {
+        targetDays
+    } else {
+        achievement.title
+            .takeIf { it.contains("дней с приложением", ignoreCase = true) }
+            ?.substringBefore(' ')
+            ?.toIntOrNull()
+            ?.coerceAtLeast(0)
+            ?: 0
+    }
     val savingsTarget = achievement.trackedSavingsTarget.coerceAtLeast(0.0)
     val hasSavingsTracking = achievement.trackedHabitId == null && savingsTarget > 0.0
+    val hasAppUsageTracking = achievement.trackedHabitId == null && savingsTarget <= 0.0 && appUsageTargetDays > 0
     val progressFraction = when {
-        isAchieved -> 1f
+        isAchieved -> null
         habitProgress != null && targetDays > 0 -> (habitProgress.toFloat() / targetDays.toFloat()).coerceIn(0f, 1f)
         hasSavingsTracking && savingsTarget > 0.0 -> (totalSavings / savingsTarget).toFloat().coerceIn(0f, 1f)
+        hasAppUsageTracking -> (appUsageDays.toFloat() / appUsageTargetDays.toFloat()).coerceIn(0f, 1f)
         else -> null
     }
     Card(
@@ -428,7 +442,7 @@ private fun AchievementDetailsDialog(
     val savingsTarget = parsedTargetSavings ?: 0.0
     val remainingSavings = (savingsTarget - totalSavings).coerceAtLeast(0.0)
     val iconProgressFraction = when {
-        isAchieved -> 1f
+        isAchieved -> null
         trackingMode == TRACKING_MODE_HABIT && targetDays > 0 -> (progress.toFloat() / targetDays.toFloat()).coerceIn(0f, 1f)
         trackingMode == TRACKING_MODE_SAVINGS && savingsTarget > 0.0 -> (totalSavings / savingsTarget).toFloat().coerceIn(0f, 1f)
         else -> null

@@ -76,7 +76,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.my_life_game.data.DebtEntity
@@ -87,9 +89,13 @@ import com.example.my_life_game.data.MainRowEntity
 import com.example.my_life_game.data.MonthEntity
 import com.example.my_life_game.data.MonthlyPaymentEntity
 import com.example.my_life_game.data.PlannerRowEntity
+import com.example.my_life_game.data.TodoTaskEntity
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.YearMonth
 import java.util.Locale
+import kotlin.math.min
 
 enum class BottomTab(val title: String) {
     HOME("Основное"),
@@ -100,6 +106,7 @@ enum class BottomTab(val title: String) {
     ACHIEVEMENTS("Достижения"),
     GOALS("Мечты и цели"),
     ME("Я"),
+    AI_ADVICE("Советы AI"),
     TOOLS("Сервис")
 }
 
@@ -324,8 +331,13 @@ fun LifeGameApp(viewModel: LifeGameViewModel) {
                 BottomTab.ME -> TabScreenShell("Я", "Идентичность, будущее и личная история") {
                     MeScreen(state, viewModel)
                 }
+                BottomTab.AI_ADVICE -> TabScreenShell("Советы AI", "Промпты и ответы по кнопке") {
+                    AiAdviceDraftScreen(state, viewModel)
+                }
                 BottomTab.TOOLS -> TabScreenShell("Сервис", "Импорт, экспорт и доступы") {
                     ToolsScreen(
+                        state = state,
+                        vm = viewModel,
                         onImport = importLauncher::launch,
                         onExport = exportLauncher::launch,
                         onImportBackup = importBackupLauncher::launch,
@@ -390,6 +402,7 @@ private fun BottomMenu(current: BottomTab, onSelect: (BottomTab) -> Unit) {
                                 BottomTab.ACHIEVEMENTS -> Icons.Default.EmojiEvents
                                 BottomTab.GOALS -> Icons.Default.Flag
                                 BottomTab.ME -> Icons.Default.Person
+                                BottomTab.AI_ADVICE -> Icons.Default.Build
                                 BottomTab.TOOLS -> Icons.Default.Build
                             },
                             contentDescription = tab.title,
@@ -540,7 +553,35 @@ private fun CalendarScreen(state: UiState, vm: LifeGameViewModel, onBackToFinanc
     val canAdd = category.isNotBlank() && parsedAmount != null && parsedDay != null
 
     val paymentsForMonth = state.monthlyPayments
-        .sortedWith(compareBy<MonthlyPaymentEntity> { it.dayOfMonth }.thenBy { it.title.lowercase(Locale.getDefault()) })
+        .sortedWith(compareBy<MonthlyPaymentEntity> { it.dayOfMonth }.thenBy { paymentCategoryKey(it).lowercase(Locale.getDefault()) })
+
+    val mandatoryPlannedByCategory = remember(paymentsForMonth) {
+        paymentsForMonth
+            .groupBy { paymentCategoryKey(it).lowercase(Locale.getDefault()) }
+            .mapValues { (_, rows) -> rows.sumOf { it.amount } }
+    }
+    val mandatoryPaidByCategory = remember(state.expenses, mandatoryPlannedByCategory) {
+        val actualByCategory = state.expenses
+            .groupBy { it.category.trim().lowercase(Locale.getDefault()) }
+            .mapValues { (_, rows) -> rows.sumOf { it.amount } }
+        mandatoryPlannedByCategory.mapValues { (cat, planned) ->
+            min(planned, actualByCategory[cat] ?: 0.0).coerceAtLeast(0.0)
+        }
+    }
+    val mandatoryPlannedTotal = remember(mandatoryPlannedByCategory) { mandatoryPlannedByCategory.values.sum() }
+    val mandatoryPaidTotal = remember(mandatoryPaidByCategory) { mandatoryPaidByCategory.values.sum() }
+    val mandatoryRemainingTotal = (mandatoryPlannedTotal - mandatoryPaidTotal).coerceAtLeast(0.0)
+    val mandatoryCategoryRows = remember(paymentsForMonth, mandatoryPlannedByCategory, mandatoryPaidByCategory) {
+        val titleByCategory = paymentsForMonth
+            .groupBy { paymentCategoryKey(it).lowercase(Locale.getDefault()) }
+            .mapValues { (_, rows) -> rows.firstOrNull()?.let { paymentCategoryKey(it) }.orEmpty() }
+        mandatoryPlannedByCategory
+            .map { (catKey, planned) ->
+                val paid = mandatoryPaidByCategory[catKey] ?: 0.0
+                Triple(titleByCategory[catKey].orEmpty(), planned, (planned - paid).coerceAtLeast(0.0))
+            }
+            .sortedByDescending { it.third }
+    }
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Button(onClick = onBackToFinance) { Text("Назад в финансы") } }
@@ -575,7 +616,7 @@ private fun CalendarScreen(state: UiState, vm: LifeGameViewModel, onBackToFinanc
                             enabled = canAdd,
                             onClick = {
                                 vm.addMonthlyPayment(
-                                    title = category,
+                                    categoryName = category,
                                     amount = parsedAmount ?: 0.0,
                                     dayOfMonth = parsedDay ?: 1
                                 )
@@ -603,6 +644,25 @@ private fun CalendarScreen(state: UiState, vm: LifeGameViewModel, onBackToFinanc
         item {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Обязательные платежи в месяце", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                    Text("План: %.2f ₽".format(mandatoryPlannedTotal), color = Color(0xFFD0D0D0))
+                    Text("Оплачено: %.2f ₽".format(mandatoryPaidTotal), color = Color(0xFF9BE7B1))
+                    Text("Остаток: %.2f ₽".format(mandatoryRemainingTotal), color = Color(0xFFFFC36D))
+                    if (mandatoryCategoryRows.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        mandatoryCategoryRows.forEach { (categoryTitle, planned, remaining) ->
+                            Text(
+                                "${categoryTitle.ifBlank { "(без категории)" }}: план %.2f ₽, осталось %.2f ₽".format(planned, remaining),
+                                color = Color(0xFFBDBDBD)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Платежи месяца", color = Color.White, style = MaterialTheme.typography.titleMedium)
                     if (paymentsForMonth.isEmpty()) {
                         Text("Платежей пока нет", color = Color(0xFFBDBDBD))
@@ -615,7 +675,7 @@ private fun CalendarScreen(state: UiState, vm: LifeGameViewModel, onBackToFinanc
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    "$day.${ym.monthValue}: ${payment.title} - %.2f ₽".format(payment.amount),
+                                    "$day.${ym.monthValue}: ${paymentCategoryKey(payment)} - %.2f ₽".format(payment.amount),
                                     color = Color.White,
                                     modifier = Modifier.weight(1f)
                                 )
@@ -678,9 +738,66 @@ private fun PaymentCalendar(ym: YearMonth, payments: List<MonthlyPaymentEntity>)
     }
 }
 
+private fun paymentCategoryKey(payment: MonthlyPaymentEntity): String {
+    val category = payment.categoryName.trim()
+    return if (category.isNotBlank()) category else payment.title.trim()
+}
+
+private fun calculateRemainingMandatoryPayments(
+    state: UiState,
+    yearMonth: YearMonth
+): Pair<Double, List<Triple<LocalDate, String, Double>>> {
+    val expenseByCategoryRemainingPool = state.expenses
+        .groupBy { it.category.trim().lowercase(Locale.getDefault()) }
+        .mapValues { (_, rows) -> rows.sumOf { it.amount }.coerceAtLeast(0.0) }
+        .toMutableMap()
+
+    val rows = state.monthlyPayments
+        .sortedWith(compareBy<MonthlyPaymentEntity> { it.dayOfMonth }.thenBy { paymentCategoryKey(it).lowercase(Locale.getDefault()) })
+        .map { payment ->
+            val categoryLabel = paymentCategoryKey(payment)
+            val categoryKey = categoryLabel.trim().lowercase(Locale.getDefault())
+            val paidPool = expenseByCategoryRemainingPool[categoryKey] ?: 0.0
+            val covered = min(payment.amount.coerceAtLeast(0.0), paidPool)
+            val remaining = (payment.amount - covered).coerceAtLeast(0.0)
+            expenseByCategoryRemainingPool[categoryKey] = (paidPool - covered).coerceAtLeast(0.0)
+
+            Triple(
+                yearMonth.atDay(payment.dayOfMonth.coerceIn(1, yearMonth.lengthOfMonth())),
+                categoryLabel,
+                remaining
+            )
+        }
+        .filter { it.third > 0.0 }
+
+    return rows.sumOf { it.third } to rows
+}
+
 @Composable
 private fun MainScreen(state: UiState, vm: LifeGameViewModel) {
-    val month = state.months.firstOrNull { it.id == state.currentMonthId } ?: return
+    val month = state.months.firstOrNull { it.id == state.currentMonthId }
+    val fallbackMonthId = state.months.lastOrNull()?.id
+    LaunchedEffect(state.currentMonthId, fallbackMonthId, state.months.size) {
+        val currentIsMissing = state.currentMonthId.isBlank() || state.months.none { it.id == state.currentMonthId }
+        if (currentIsMissing && fallbackMonthId != null) {
+            vm.selectMonth(fallbackMonthId)
+        }
+    }
+    if (month == null) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF2A1F1F))) {
+                Text(
+                    text = "Не найден текущий месяц. Попробуй открыть раздел Финансы и выбрать месяц.",
+                    color = Color(0xFFFFDADA),
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+        return
+    }
     val income = state.incomes.filterNot { it.skipInIncome }.sumOf { it.amount }
     val expense = state.expenses.sumOf { it.amount }
     val saved = state.totalSavings
@@ -2324,14 +2441,686 @@ private fun MeScreen(state: UiState, vm: LifeGameViewModel) {
 }
 
 @Composable
+private fun AiAdviceDraftScreen(state: UiState, vm: LifeGameViewModel) {
+    val promptDrafts = remember(state) { buildAiPromptDrafts(state) }
+    val clipboardManager = LocalClipboardManager.current
+    var copiedKey by rememberSaveable { mutableStateOf("") }
+    var showPrompts by rememberSaveable { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Промпты для модели", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Сначала запускаем аналитические промпты по доменам, затем их ответы вставляем в финальный коуч-промпт.",
+                    color = Color(0xFFBDBDBD)
+                )
+                Button(onClick = { showPrompts = !showPrompts }) {
+                    Text(if (showPrompts) "Скрыть промпты" else "Показать промпты")
+                }
+                Button(
+                    onClick = {
+                        val all = promptDrafts.joinToString(separator = "\n\n====================\n\n") {
+                            "${it.title}\n\n${it.text}"
+                        }
+                        clipboardManager.setText(AnnotatedString(all))
+                        copiedKey = "__all__"
+                    }
+                ) {
+                    Text(if (copiedKey == "__all__") "Все промпты скопированы" else "Скопировать все промпты")
+                }
+            }
+        }
+        promptDrafts.forEach { draft ->
+            val response = state.aiAdviceResponses[draft.key].orEmpty()
+            val loading = state.aiAdviceLoadingKeys.contains(draft.key)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(draft.title, color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Button(
+                        enabled = !loading,
+                        onClick = { vm.requestAiAdvice(draft.key, draft.text) }
+                    ) {
+                        Text(if (loading) "Получаем ответ..." else "Получить ответ")
+                    }
+                    Button(
+                        onClick = {
+                            clipboardManager.setText(AnnotatedString(draft.text))
+                            copiedKey = draft.title
+                        }
+                    ) {
+                        Text(if (copiedKey == draft.title) "Скопировано" else "Скопировать")
+                    }
+                    if (response.isNotBlank()) {
+                        Text("Ответ модели:", color = Color(0xFF9BE7B1), fontWeight = FontWeight.SemiBold)
+                        Text(response, color = Color(0xFFDCE8F5))
+                    }
+                    if (showPrompts) {
+                        Text("Промпт:", color = Color(0xFFBDBDBD))
+                        Text(draft.text, color = Color(0xFFDCE8F5))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class AiPromptDraft(
+    val key: String,
+    val title: String,
+    val text: String
+)
+
+private fun buildAiPromptDrafts(state: UiState): List<AiPromptDraft> = listOf(
+    AiPromptDraft("time", "1) Аналитик времени", buildTimeAnalysisPrompt(state)),
+    AiPromptDraft("finance", "2) Аналитик финансов", buildFinanceAnalysisPrompt(state)),
+    AiPromptDraft("habits", "3) Аналитик привычек", buildHabitsAnalysisPrompt(state)),
+    AiPromptDraft("tasks", "4) Аналитик задач", buildTasksAnalysisPrompt(state)),
+    AiPromptDraft("final", "5) Финальный коуч", buildAiAdviceDraftPrompt(state))
+)
+
+private fun buildTimeAnalysisPrompt(state: UiState): String {
+    val today = LocalDate.now()
+    val start = today.minusDays(29)
+    val entries = state.timeEntries.filter { isDateInRange(it.date, start, today) }
+    val totalMinutes = entries.sumOf { (it.endMinute - it.startMinute).coerceAtLeast(0) }
+    val byActivity = entries
+        .groupBy { it.activity.trim().ifBlank { "(без названия)" } }
+        .mapValues { (_, rows) -> rows.sumOf { (it.endMinute - it.startMinute).coerceAtLeast(0) } }
+        .toList()
+        .sortedByDescending { it.second }
+        .take(12)
+    val byDay = entries
+        .groupBy { it.date }
+        .mapValues { (_, rows) -> rows.sumOf { (it.endMinute - it.startMinute).coerceAtLeast(0) } }
+    val avgMinutesPerDay = if (byDay.isEmpty()) 0 else byDay.values.sum() / byDay.size
+    val activityTimeWindows = entries
+        .groupBy { it.activity.trim().ifBlank { "(без названия)" } }
+        .mapValues { (_, rows) ->
+            val avgStart = rows.map { it.startMinute }.average().toInt().coerceIn(0, 1439)
+            val avgEnd = rows.map { it.endMinute }.average().toInt().coerceIn(1, 1440)
+            avgStart to avgEnd
+        }
+    val recentDaysTimeline = entries
+        .groupBy { it.date }
+        .toList()
+        .sortedByDescending { it.first }
+        .take(7)
+    return buildString {
+        appendLine("Ты аналитик времени.")
+        appendLine("Задача: по данным ниже собрать \"средний день\", выделить полезные/нейтральные/вредные активности и дать краткую выжимку.")
+        appendLine("Нужен структурированный ответ:")
+        appendLine("1) Средний день (по блокам времени)")
+        appendLine("2) Топ полезных активностей")
+        appendLine("3) Топ неэффективных активностей")
+        appendLine("4) 3 предложения, как улучшить день без перегруза")
+        appendLine()
+        appendLine("Данные за последние 30 дней (до ${today}):")
+        appendLine("- Заполнено времени: ${formatMinutesAsHours(totalMinutes)}")
+        appendLine("- Среднее заполнение в день: ${formatMinutesAsHours(avgMinutesPerDay)}")
+        appendLine("- Активности:")
+        if (byActivity.isEmpty()) {
+            appendLine("  нет данных")
+        } else {
+            byActivity.forEachIndexed { index, pair ->
+                val window = activityTimeWindows[pair.first]
+                val windowText = window?.let { "${formatMinuteClock(it.first)}-${formatMinuteClock(it.second)}" } ?: "время не определено"
+                appendLine("  ${index + 1}. ${pair.first}: ${formatMinutesAsHours(pair.second)} (чаще: $windowText)")
+            }
+        }
+        appendLine("- Таймлайн последних 7 дней:")
+        if (recentDaysTimeline.isEmpty()) {
+            appendLine("  нет данных")
+        } else {
+            recentDaysTimeline.forEach { (date, rows) ->
+                val timeline = rows
+                    .sortedBy { it.startMinute }
+                    .joinToString("; ") { "${formatMinuteClock(it.startMinute)}-${formatMinuteClock(it.endMinute)} ${it.activity.trim().ifBlank { "(без названия)" }}" }
+                appendLine("  $date: $timeline")
+            }
+        }
+    }
+}
+
+private fun buildFinanceAnalysisPrompt(state: UiState): String {
+    val ym = state.currentMonthId
+        .takeIf { it.isNotBlank() }
+        ?.let { runCatching { YearMonth.parse(it) }.getOrNull() }
+        ?: YearMonth.now()
+    val income = state.incomes.filterNot { it.skipInIncome }.sumOf { it.amount }
+    val expense = state.expenses.sumOf { it.amount }
+    val (mandatoryTotal, mandatoryRows) = calculateRemainingMandatoryPayments(state, ym)
+    val monthlyHistory = state.months
+        .mapNotNull { month ->
+            val monthYm = runCatching { YearMonth.parse(month.id) }.getOrNull() ?: return@mapNotNull null
+            val monthIncome = if (month.id == state.currentMonthId) income else month.incomeFact
+            val monthExpense = if (month.id == state.currentMonthId) expense else month.expenseFact
+            if (monthIncome == 0.0 && monthExpense == 0.0) return@mapNotNull null
+            Triple(monthYm, monthIncome, monthExpense)
+        }
+        .sortedByDescending { it.first }
+        .take(12)
+    val incomeOps = state.incomes
+        .filterNot { it.skipInIncome }
+        .sortedByDescending { it.date }
+        .take(20)
+    val expenseOps = state.expenses
+        .sortedByDescending { it.date }
+        .take(20)
+    val today = LocalDate.now()
+    val last7Start = today.minusDays(6)
+    val prev7Start = today.minusDays(13)
+    val prev7End = today.minusDays(7)
+    val last30Start = today.minusDays(29)
+    val prev30Start = today.minusDays(59)
+    val prev30End = today.minusDays(30)
+    val income7 = state.incomes.filterNot { it.skipInIncome }.filter { isDateInRange(it.date, last7Start, today) }.sumOf { it.amount }
+    val incomePrev7 = state.incomes.filterNot { it.skipInIncome }.filter { isDateInRange(it.date, prev7Start, prev7End) }.sumOf { it.amount }
+    val expense7 = state.expenses.filter { isDateInRange(it.date, last7Start, today) }.sumOf { it.amount }
+    val expensePrev7 = state.expenses.filter { isDateInRange(it.date, prev7Start, prev7End) }.sumOf { it.amount }
+    val income30 = state.incomes.filterNot { it.skipInIncome }.filter { isDateInRange(it.date, last30Start, today) }.sumOf { it.amount }
+    val incomePrev30 = state.incomes.filterNot { it.skipInIncome }.filter { isDateInRange(it.date, prev30Start, prev30End) }.sumOf { it.amount }
+    val expense30 = state.expenses.filter { isDateInRange(it.date, last30Start, today) }.sumOf { it.amount }
+    val expensePrev30 = state.expenses.filter { isDateInRange(it.date, prev30Start, prev30End) }.sumOf { it.amount }
+    return buildString {
+        appendLine("Ты финансовый аналитик.")
+        appendLine("Оцени риск кассового разрыва и обязательные платежи.")
+        appendLine("Ответ структурой:")
+        appendLine("1) Финансовое состояние и динамика")
+        appendLine("2) Критичные даты обязательных платежей")
+        appendLine("3) Приоритетный план действий на 7 дней")
+        appendLine()
+        appendLine("Месяц: ${ym}")
+        appendLine("- Доходы: ${"%.2f".format(Locale.US, income)}")
+        appendLine("- Расходы: ${"%.2f".format(Locale.US, expense)}")
+        appendLine("- Остаток: ${"%.2f".format(Locale.US, income - expense)}")
+        appendLine("- История по месяцам (доход/расход):")
+        if (monthlyHistory.isEmpty()) {
+            appendLine("  нет данных")
+        } else {
+            monthlyHistory.forEachIndexed { index, row ->
+                appendLine("  ${index + 1}. ${row.first}: доход=${"%.2f".format(Locale.US, row.second)}, расход=${"%.2f".format(Locale.US, row.third)}")
+            }
+        }
+        appendLine("- История доходов (операции текущего месяца):")
+        if (incomeOps.isEmpty()) {
+            appendLine("  нет данных")
+        } else {
+            incomeOps.forEachIndexed { index, row ->
+                appendLine("  ${index + 1}. ${row.date}: ${row.name} -> ${"%.2f".format(Locale.US, row.amount)}")
+            }
+        }
+        appendLine("- История расходов (операции текущего месяца):")
+        if (expenseOps.isEmpty()) {
+            appendLine("  нет данных")
+        } else {
+            expenseOps.forEachIndexed { index, row ->
+                appendLine("  ${index + 1}. ${row.date}: ${row.category} -> ${"%.2f".format(Locale.US, row.amount)}")
+            }
+        }
+        appendLine("- Динамика по фактическим операциям:")
+        appendLine("  7 дней доход: ${"%.2f".format(Locale.US, income7)} (${trendSummary(income7, incomePrev7, higherIsBetter = true)})")
+        appendLine("  7 дней расход: ${"%.2f".format(Locale.US, expense7)} (${trendSummary(expense7, expensePrev7, higherIsBetter = false)})")
+        appendLine("  30 дней доход: ${"%.2f".format(Locale.US, income30)} (${trendSummary(income30, incomePrev30, higherIsBetter = true)})")
+        appendLine("  30 дней расход: ${"%.2f".format(Locale.US, expense30)} (${trendSummary(expense30, expensePrev30, higherIsBetter = false)})")
+        appendLine("- Остаток обязательных платежей: ${"%.2f".format(Locale.US, mandatoryTotal)}")
+        appendLine("- Что осталось оплатить:")
+        if (mandatoryRows.isEmpty()) {
+            appendLine("  все обязательные платежи закрыты")
+        } else {
+            mandatoryRows.forEachIndexed { index, row ->
+                appendLine("  ${index + 1}. ${row.first}: ${row.second} -> ${"%.2f".format(Locale.US, row.third)}")
+            }
+        }
+    }
+}
+
+private fun buildHabitsAnalysisPrompt(state: UiState): String {
+    val today = LocalDate.now()
+    val last7Start = today.minusDays(6)
+    val prev7Start = today.minusDays(13)
+    val prev7End = today.minusDays(7)
+    val last30Start = today.minusDays(29)
+    val prev30Start = today.minusDays(59)
+    val prev30End = today.minusDays(30)
+    val logs7 = state.habitLogs.count { isDateInRange(it.doneDate, last7Start, today) }
+    val logsPrev7 = state.habitLogs.count { isDateInRange(it.doneDate, prev7Start, prev7End) }
+    val logs30 = state.habitLogs.count { isDateInRange(it.doneDate, last30Start, today) }
+    val logsPrev30 = state.habitLogs.count { isDateInRange(it.doneDate, prev30Start, prev30End) }
+    val wim7 = state.wimHofSessions.count { isDateInRange(it.date, last7Start, today) }
+    val wimPrev7 = state.wimHofSessions.count { isDateInRange(it.date, prev7Start, prev7End) }
+    val wim30 = state.wimHofSessions.count { isDateInRange(it.date, last30Start, today) }
+    val wimPrev30 = state.wimHofSessions.count { isDateInRange(it.date, prev30Start, prev30End) }
+    val cold7 = state.coldShowerLogs.count { isDateInRange(it.date, last7Start, today) }
+    val coldPrev7 = state.coldShowerLogs.count { isDateInRange(it.date, prev7Start, prev7End) }
+    val cold30 = state.coldShowerLogs.count { isDateInRange(it.date, last30Start, today) }
+    val coldPrev30 = state.coldShowerLogs.count { isDateInRange(it.date, prev30Start, prev30End) }
+    val topHabits = state.habits
+        .filter { !it.archived }
+        .map { habit ->
+            val count7 = state.habitLogs.count { it.habitId == habit.id && isDateInRange(it.doneDate, last7Start, today) }
+            val count30 = state.habitLogs.count { it.habitId == habit.id && isDateInRange(it.doneDate, last30Start, today) }
+            Triple(habit.title, count7, count30)
+        }
+        .sortedByDescending { it.third }
+        .take(10)
+    return buildString {
+        appendLine("Ты аналитик привычек и восстановления.")
+        appendLine("Определи: где прогресс, где просадки, какие 2 привычки усилить в первую очередь.")
+        appendLine("Ответ:")
+        appendLine("1) Диагноз привычек")
+        appendLine("2) Риски срыва")
+        appendLine("3) 2 фокус-привычки с простым протоколом на неделю")
+        appendLine()
+        appendLine("Данные:")
+        appendLine("- Активных привычек: ${state.habits.count { !it.archived }}")
+        appendLine("- Логов привычек за 7 дней: $logs7 (${trendSummary(logs7.toDouble(), logsPrev7.toDouble(), higherIsBetter = true)})")
+        appendLine("- Логов привычек за 30 дней: $logs30 (${trendSummary(logs30.toDouble(), logsPrev30.toDouble(), higherIsBetter = true)})")
+        appendLine("- Wim Hof: 7 дней=$wim7 (${trendSummary(wim7.toDouble(), wimPrev7.toDouble(), higherIsBetter = true)}), 30 дней=$wim30 (${trendSummary(wim30.toDouble(), wimPrev30.toDouble(), higherIsBetter = true)})")
+        appendLine("- Холодный душ: 7 дней=$cold7 (${trendSummary(cold7.toDouble(), coldPrev7.toDouble(), higherIsBetter = true)}), 30 дней=$cold30 (${trendSummary(cold30.toDouble(), coldPrev30.toDouble(), higherIsBetter = true)})")
+        appendLine("- По привычкам (топ):")
+        if (topHabits.isEmpty()) {
+            appendLine("  нет данных")
+        } else {
+            topHabits.forEachIndexed { index, row ->
+                appendLine("  ${index + 1}. ${row.first}: 7д=${row.second}, 30д=${row.third}")
+            }
+        }
+        appendLine("- Системная статистика: active=${state.habitStats.activeHabits}, doneToday=${state.habitStats.completedToday}, dueToday=${state.habitStats.dueToday}, completionRateToday=${state.habitStats.completionRateToday}%")
+    }
+}
+
+private fun buildTasksAnalysisPrompt(state: UiState): String {
+    val today = LocalDate.now()
+    val last7Start = today.minusDays(6)
+    val prev7Start = today.minusDays(13)
+    val prev7End = today.minusDays(7)
+    val nowMillis = System.currentTimeMillis()
+    val completed7 = state.todoTasks.count { it.isDone && isMillisInRange(it.completedAtMillis, last7Start, today) }
+    val completedPrev7 = state.todoTasks.count { it.isDone && isMillisInRange(it.completedAtMillis, prev7Start, prev7End) }
+    val overdue = state.todoTasks.count { !it.isDone && (it.deadlineAtMillis ?: Long.MAX_VALUE) < nowMillis }
+    val categoryById = state.taskCategories.associate { it.id to it.name }
+    val recentDoneTasks = state.todoTasks
+        .filter { it.isDone && isMillisInRange(it.completedAtMillis, today.minusDays(29), today) }
+        .sortedByDescending { it.completedAtMillis ?: 0L }
+        .take(30)
+    val openTasks = state.todoTasks
+        .filterNot { it.isDone }
+        .sortedWith(compareBy<TodoTaskEntity> { it.deadlineAtMillis ?: Long.MAX_VALUE }.thenBy { it.createdAtMillis })
+        .take(30)
+    val completedByCategory = recentDoneTasks.groupBy { categoryById[it.categoryId].orEmpty().ifBlank { "(без категории)" } }
+        .mapValues { (_, rows) -> rows.size }
+        .toList()
+        .sortedByDescending { it.second }
+    val openByCategory = openTasks.groupBy { categoryById[it.categoryId].orEmpty().ifBlank { "(без категории)" } }
+        .mapValues { (_, rows) -> rows.size }
+        .toList()
+        .sortedByDescending { it.second }
+    val wishGoals = state.goals
+        .filter { normalizeGoalSection(it.section) == LifeGameViewModel.GOAL_SECTION_WISH && !it.done }
+        .map { it.text.trim() }
+        .filter { it.isNotBlank() }
+        .take(10)
+    return buildString {
+        appendLine("Ты аналитик задач и личной продуктивности.")
+        appendLine("Найди узкие места в выполнении задач с учетом желаний пользователя и предложи реалистичный план на неделю.")
+        appendLine("Ответ:")
+        appendLine("1) Узкие места")
+        appendLine("2) Что прекратить делать")
+        appendLine("3) План выполнения на 7 дней с учетом желаний")
+        appendLine()
+        appendLine("Данные:")
+        appendLine("- Всего задач: ${state.todoTasks.size}")
+        appendLine("- Выполнено: ${state.todoTasks.count { it.isDone }}")
+        appendLine("- Просрочено: $overdue")
+        appendLine("- Выполнено за 7 дней: $completed7 (${trendSummary(completed7.toDouble(), completedPrev7.toDouble(), higherIsBetter = true)})")
+        appendLine("- Системная статистика: total=${state.taskStats.total}, completed=${state.taskStats.completed}, open=${state.taskStats.open}, overdue=${state.taskStats.overdue}, completionRate=${state.taskStats.completionRate}%")
+        appendLine("- Выполненные задачи (последние 30 дней):")
+        if (recentDoneTasks.isEmpty()) {
+            appendLine("  нет данных")
+        } else {
+            recentDoneTasks.forEachIndexed { index, task ->
+                val category = categoryById[task.categoryId].orEmpty().ifBlank { "(без категории)" }
+                val doneDate = task.completedAtMillis?.let { formatMillisAsDate(it) } ?: "дата неизвестна"
+                appendLine("  ${index + 1}. [$category] ${task.title} (выполнено: $doneDate)")
+            }
+        }
+        appendLine("- Выполненные по категориям:")
+        if (completedByCategory.isEmpty()) {
+            appendLine("  нет данных")
+        } else {
+            completedByCategory.forEachIndexed { index, row ->
+                appendLine("  ${index + 1}. ${row.first}: ${row.second}")
+            }
+        }
+        appendLine("- Открытые задачи (остаток):")
+        if (openTasks.isEmpty()) {
+            appendLine("  открытых задач нет")
+        } else {
+            openTasks.forEachIndexed { index, task ->
+                val category = categoryById[task.categoryId].orEmpty().ifBlank { "(без категории)" }
+                val deadline = task.deadlineAtMillis?.let { formatMillisAsDate(it) } ?: "без дедлайна"
+                appendLine("  ${index + 1}. [$category] ${task.title} (дедлайн: $deadline)")
+            }
+        }
+        appendLine("- Открытые по категориям:")
+        if (openByCategory.isEmpty()) {
+            appendLine("  нет данных")
+        } else {
+            openByCategory.forEachIndexed { index, row ->
+                appendLine("  ${index + 1}. ${row.first}: ${row.second}")
+            }
+        }
+        appendLine("- Желания пользователя:")
+        if (wishGoals.isEmpty()) {
+            appendLine("  нет заполненных желаний")
+        } else {
+            wishGoals.forEachIndexed { index, wish ->
+                appendLine("  ${index + 1}. $wish")
+            }
+        }
+    }
+}
+
+private fun buildAiAdviceDraftPrompt(state: UiState): String {
+    val nowMillis = System.currentTimeMillis()
+    val today = LocalDate.now()
+    val last7Start = today.minusDays(6)
+    val prev7Start = today.minusDays(13)
+    val prev7End = today.minusDays(7)
+    val last30Start = today.minusDays(29)
+    val prev30Start = today.minusDays(59)
+    val prev30End = today.minusDays(30)
+    val completedToday = state.todoTasks.count { it.isDone && isMillisToday(it.completedAtMillis, today) }
+    val overdueTasks = state.todoTasks.count {
+        !it.isDone && (it.deadlineAtMillis ?: Long.MAX_VALUE) < nowMillis
+    }
+
+    val incomeTotal = state.incomes.filterNot { it.skipInIncome }.sumOf { it.amount }
+    val expenseTotal = state.expenses.sumOf { it.amount }
+    val topExpenseCategories = state.expenses
+        .groupBy { it.category.trim().ifBlank { "(без категории)" } }
+        .mapValues { (_, rows) -> rows.sumOf { it.amount } }
+        .toList()
+        .sortedByDescending { it.second }
+        .take(5)
+    val currentYearMonth = state.currentMonthId
+        .takeIf { it.isNotBlank() }
+        ?.let { runCatching { YearMonth.parse(it) }.getOrNull() }
+        ?: YearMonth.now()
+    val expenseByCategoryRemainingPool = state.expenses
+        .groupBy { it.category.trim().lowercase(Locale.getDefault()) }
+        .mapValues { (_, rows) -> rows.sumOf { it.amount }.coerceAtLeast(0.0) }
+        .toMutableMap()
+    val mandatoryPaymentRemainingRows = state.monthlyPayments
+        .sortedWith(compareBy<MonthlyPaymentEntity> { it.dayOfMonth }.thenBy { paymentCategoryKey(it).lowercase(Locale.getDefault()) })
+        .map { payment ->
+            val categoryKey = paymentCategoryKey(payment).trim().lowercase(Locale.getDefault())
+            val paidPool = expenseByCategoryRemainingPool[categoryKey] ?: 0.0
+            val covered = min(payment.amount.coerceAtLeast(0.0), paidPool)
+            val remaining = (payment.amount - covered).coerceAtLeast(0.0)
+            expenseByCategoryRemainingPool[categoryKey] = (paidPool - covered).coerceAtLeast(0.0)
+            Triple(
+                currentYearMonth.atDay(payment.dayOfMonth.coerceIn(1, currentYearMonth.lengthOfMonth())),
+                paymentCategoryKey(payment),
+                remaining
+            )
+        }
+        .filter { it.third > 0.0 }
+    val mandatoryRemainingTotal = mandatoryPaymentRemainingRows.sumOf { it.third }
+
+    val timeEntriesLast30 = state.timeEntries.filter { isDateInRange(it.date, last30Start, today) }
+    val timeEntriesPrev30 = state.timeEntries.filter { isDateInRange(it.date, prev30Start, prev30End) }
+    val timeEntriesLast7 = state.timeEntries.filter { isDateInRange(it.date, last7Start, today) }
+    val timeEntriesPrev7 = state.timeEntries.filter { isDateInRange(it.date, prev7Start, prev7End) }
+    val timeMinutesLast30 = timeEntriesLast30.sumOf { (it.endMinute - it.startMinute).coerceAtLeast(0) }
+    val timeMinutesPrev30 = timeEntriesPrev30.sumOf { (it.endMinute - it.startMinute).coerceAtLeast(0) }
+    val timeMinutesLast7 = timeEntriesLast7.sumOf { (it.endMinute - it.startMinute).coerceAtLeast(0) }
+    val timeMinutesPrev7 = timeEntriesPrev7.sumOf { (it.endMinute - it.startMinute).coerceAtLeast(0) }
+    val topActivities = timeEntriesLast30
+        .groupBy { it.activity.trim().ifBlank { "(без названия)" } }
+        .mapValues { (_, rows) -> rows.sumOf { (it.endMinute - it.startMinute).coerceAtLeast(0) } }
+        .toList()
+        .sortedByDescending { it.second }
+        .take(6)
+
+    val activeHabits = state.habits.count { !it.archived }
+    val habitLogsLast7 = state.habitLogs.count { isDateInRange(it.doneDate, last7Start, today) }
+    val habitLogsPrev7 = state.habitLogs.count { isDateInRange(it.doneDate, prev7Start, prev7End) }
+    val habitLogsLast30 = state.habitLogs.count { isDateInRange(it.doneDate, last30Start, today) }
+    val habitLogsPrev30 = state.habitLogs.count { isDateInRange(it.doneDate, prev30Start, prev30End) }
+    val wimHofSessionsLast30 = state.wimHofSessions.count { isDateInRange(it.date, last30Start, today) }
+    val wimHofSessionsPrev30 = state.wimHofSessions.count { isDateInRange(it.date, prev30Start, prev30End) }
+    val coldShowerLast30 = state.coldShowerLogs.count { isDateInRange(it.date, last30Start, today) }
+    val coldShowerPrev30 = state.coldShowerLogs.count { isDateInRange(it.date, prev30Start, prev30End) }
+    val goalsOpen = state.goals.count { !it.done }
+    val goalsDone = state.goals.count { it.done }
+    val openGoalsBySection = state.goals
+        .filterNot { it.done }
+        .groupBy { normalizeGoalSection(it.section) }
+        .mapValues { (_, rows) -> rows.take(4).map { it.text.trim() }.filter { it.isNotBlank() } }
+
+    val completedTasksLast7 = state.todoTasks.count { it.isDone && isMillisInRange(it.completedAtMillis, last7Start, today) }
+    val completedTasksPrev7 = state.todoTasks.count { it.isDone && isMillisInRange(it.completedAtMillis, prev7Start, prev7End) }
+    val completedTasksLast30 = state.todoTasks.count { it.isDone && isMillisInRange(it.completedAtMillis, last30Start, today) }
+    val completedTasksPrev30 = state.todoTasks.count { it.isDone && isMillisInRange(it.completedAtMillis, prev30Start, prev30End) }
+
+    val achievementsLast30 = state.achievements.count { isMillisInRange(it.achievedAtMillis, last30Start, today) }
+    val achievementsPrev30 = state.achievements.count { isMillisInRange(it.achievedAtMillis, prev30Start, prev30End) }
+    val visionText = state.meVision?.text?.trim().orEmpty()
+    val currentIdentityItems = state.meCurrentItems
+        .filter { it.isActive }
+        .map { it.text.trim() }
+        .filter { it.isNotBlank() }
+        .take(8)
+
+    return buildString {
+        appendLine("Ты персональный AI-коуч по продуктивности и балансу жизни.")
+        appendLine("Дай 5 коротких, конкретных советов на сегодня и на ближайшую неделю.")
+        appendLine("Каждый совет ОБЯЗАТЕЛЬНО должен опираться на факты ниже и быть связан с целями пользователя.")
+        appendLine("Формат каждого совета строго:")
+        appendLine("1) Проблема/возможность (ссылка на метрику)")
+        appendLine("2) Действие на сегодня (очень конкретно, до 30-60 минут)")
+        appendLine("3) Действие на неделю")
+        appendLine("4) Как измерить результат (метрика и целевое значение)")
+        appendLine("5) С какой целью/мечтой это связано")
+        appendLine()
+        appendLine("Срез данных пользователя (на ${today}):")
+        appendLine()
+        appendLine("1) Кто пользователь и чего хочет")
+        appendLine("- Дней использования приложения: ${state.appUsageDays}")
+        appendLine("- Видение себя/жизни: ${if (visionText.isBlank()) "не заполнено" else visionText}")
+        appendLine("- Текущая идентичность и фокус:")
+        if (currentIdentityItems.isEmpty()) {
+            appendLine("  нет данных")
+        } else {
+            currentIdentityItems.forEachIndexed { index, item ->
+                appendLine("  ${index + 1}. $item")
+            }
+        }
+        appendLine("- Открытые цели по разделам:")
+        if (openGoalsBySection.isEmpty()) {
+            appendLine("  нет данных")
+        } else {
+            openGoalsBySection.forEach { (section, goals) ->
+                appendLine("  ${goalSectionTitle(section)}:")
+                if (goals.isEmpty()) {
+                    appendLine("    нет текста целей")
+                } else {
+                    goals.forEachIndexed { index, text ->
+                        appendLine("    ${index + 1}. $text")
+                    }
+                }
+            }
+        }
+        appendLine()
+        appendLine("2) Задачи")
+        appendLine("- Всего todo: ${state.todoTasks.size}")
+        appendLine("- Выполнено: ${state.todoTasks.count { it.isDone }}")
+        appendLine("- Выполнено сегодня: $completedToday")
+        appendLine("- Просрочено: $overdueTasks")
+        appendLine("- Выполнено за 7 дней: $completedTasksLast7 (${trendSummary(completedTasksLast7.toDouble(), completedTasksPrev7.toDouble(), higherIsBetter = true)})")
+        appendLine("- Выполнено за 30 дней: $completedTasksLast30 (${trendSummary(completedTasksLast30.toDouble(), completedTasksPrev30.toDouble(), higherIsBetter = true)})")
+        appendLine("- Статистика задач (системная): всего=${state.taskStats.total}, выполнено=${state.taskStats.completed}, открыто=${state.taskStats.open}, просрочено=${state.taskStats.overdue}, completionRate=${state.taskStats.completionRate}%")
+        appendLine()
+        appendLine("3) Время")
+        appendLine("- Заполнено времени: ${formatMinutesAsHours(timeMinutesLast30)}")
+        appendLine("- 7 дней: ${formatMinutesAsHours(timeMinutesLast7)} (${trendSummary(timeMinutesLast7.toDouble(), timeMinutesPrev7.toDouble(), higherIsBetter = true)})")
+        appendLine("- 30 дней: ${formatMinutesAsHours(timeMinutesLast30)} (${trendSummary(timeMinutesLast30.toDouble(), timeMinutesPrev30.toDouble(), higherIsBetter = true)})")
+        appendLine("- Топ активностей:")
+        if (topActivities.isEmpty()) {
+            appendLine("  нет данных")
+        } else {
+            topActivities.forEachIndexed { index, pair ->
+                appendLine("  ${index + 1}. ${pair.first}: ${formatMinutesAsHours(pair.second)}")
+            }
+        }
+        appendLine()
+        appendLine("4) Финансы")
+        appendLine("- Доходы: ${"%.2f".format(Locale.US, incomeTotal)}")
+        appendLine("- Расходы: ${"%.2f".format(Locale.US, expenseTotal)}")
+        appendLine("- Остаток (доход-расход): ${"%.2f".format(Locale.US, incomeTotal - expenseTotal)}")
+        appendLine("- Общие накопления: ${"%.2f".format(Locale.US, state.totalSavings)}")
+        appendLine("- Остаток обязательных платежей в ${currentYearMonth.month.getDisplayName(java.time.format.TextStyle.FULL, Locale("ru"))} ${currentYearMonth.year}: ${"%.2f".format(Locale.US, mandatoryRemainingTotal)}")
+        appendLine("- Обязательные платежи к датам (что осталось оплатить):")
+        if (mandatoryPaymentRemainingRows.isEmpty()) {
+            appendLine("  все запланированные обязательные платежи в этом месяце закрыты")
+        } else {
+            mandatoryPaymentRemainingRows.take(12).forEachIndexed { index, (dueDate, categoryName, remaining) ->
+                val status = if (dueDate.isBefore(today)) "просрочено" else "до срока"
+                appendLine("  ${index + 1}. ${dueDate}: ${categoryName.ifBlank { "(без категории)" }} -> осталось ${"%.2f".format(Locale.US, remaining)} ($status)")
+            }
+        }
+        appendLine("- Топ категорий расходов:")
+        if (topExpenseCategories.isEmpty()) {
+            appendLine("  нет данных")
+        } else {
+            topExpenseCategories.forEachIndexed { index, pair ->
+                appendLine("  ${index + 1}. ${pair.first}: ${"%.2f".format(Locale.US, pair.second)}")
+            }
+        }
+        appendLine()
+        appendLine("5) Привычки и здоровье")
+        appendLine("- Активных привычек: $activeHabits")
+        appendLine("- Выполнений привычек: 7 дней=$habitLogsLast7 (${trendSummary(habitLogsLast7.toDouble(), habitLogsPrev7.toDouble(), higherIsBetter = true)}), 30 дней=$habitLogsLast30 (${trendSummary(habitLogsLast30.toDouble(), habitLogsPrev30.toDouble(), higherIsBetter = true)})")
+        appendLine("- Wim Hof сессий (30 дней): $wimHofSessionsLast30 (${trendSummary(wimHofSessionsLast30.toDouble(), wimHofSessionsPrev30.toDouble(), higherIsBetter = true)})")
+        appendLine("- Холодных душей (30 дней): $coldShowerLast30 (${trendSummary(coldShowerLast30.toDouble(), coldShowerPrev30.toDouble(), higherIsBetter = true)})")
+        appendLine("- Статистика привычек (системная): active=${state.habitStats.activeHabits}, doneToday=${state.habitStats.completedToday}, dueToday=${state.habitStats.dueToday}, logs30=${state.habitStats.logsLast30Days}, completionRateToday=${state.habitStats.completionRateToday}%")
+        appendLine()
+        appendLine("6) Цели и достижения")
+        appendLine("- Открытых: $goalsOpen")
+        appendLine("- Выполненных: $goalsDone")
+        appendLine("- Достижений за 30 дней: $achievementsLast30 (${trendSummary(achievementsLast30.toDouble(), achievementsPrev30.toDouble(), higherIsBetter = true)})")
+        appendLine()
+        appendLine("Важно для ответа:")
+        appendLine("- Никакой воды и общих фраз.")
+        appendLine("- Если данных не хватает, честно укажи пробел и предложи, что начать логировать.")
+        appendLine("- В приоритете советы, которые приближают к мечтам и открытым целям пользователя.")
+    }
+}
+
+private fun isMillisToday(millis: Long?, today: LocalDate): Boolean {
+    if (millis == null) return false
+    return runCatching {
+        val date = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate()
+        date == today
+    }.getOrDefault(false)
+}
+
+private fun formatMinutesAsHours(minutes: Int): String {
+    val safe = minutes.coerceAtLeast(0)
+    val hours = safe / 60.0
+    return "%.1f ч".format(Locale.US, hours)
+}
+
+private fun formatMinuteClock(minute: Int): String {
+    val safe = minute.coerceIn(0, 1440)
+    val h = (safe / 60).coerceIn(0, 23)
+    val m = safe % 60
+    return "%02d:%02d".format(h, m)
+}
+
+private fun formatMillisAsDate(millis: Long): String {
+    return runCatching {
+        Instant.ofEpochMilli(millis)
+            .atZone(ZoneId.systemDefault())
+            .toLocalDate()
+            .toString()
+    }.getOrDefault("-")
+}
+
+private fun isDateInRange(rawDate: String, start: LocalDate, end: LocalDate): Boolean {
+    val date = runCatching { LocalDate.parse(rawDate) }.getOrNull() ?: return false
+    return !date.isBefore(start) && !date.isAfter(end)
+}
+
+private fun isMillisInRange(millis: Long?, start: LocalDate, end: LocalDate): Boolean {
+    if (millis == null) return false
+    val date = runCatching { Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate() }.getOrNull() ?: return false
+    return !date.isBefore(start) && !date.isAfter(end)
+}
+
+private fun trendSummary(current: Double, previous: Double, higherIsBetter: Boolean): String {
+    if (previous == 0.0 && current == 0.0) return "без изменений (0 -> 0)"
+    if (previous == 0.0 && current > 0.0) return "новая активность (${"%.1f".format(Locale.US, current)})"
+
+    val diff = current - previous
+    val diffPct = (diff / previous) * 100.0
+    val direction = when {
+        diff > 0.0 -> "рост"
+        diff < 0.0 -> "спад"
+        else -> "без изменений"
+    }
+    val effect = when {
+        diff == 0.0 -> "нейтрально"
+        higherIsBetter && diff > 0.0 -> "улучшение"
+        higherIsBetter && diff < 0.0 -> "ухудшение"
+        !higherIsBetter && diff < 0.0 -> "улучшение"
+        else -> "ухудшение"
+    }
+    return "$direction (${if (diff >= 0.0) "+" else ""}${"%.1f".format(Locale.US, diffPct)}%, $effect; ${"%.1f".format(Locale.US, previous)} -> ${"%.1f".format(Locale.US, current)})"
+}
+
+@Composable
 private fun ToolsScreen(
+    state: UiState,
+    vm: LifeGameViewModel,
     onImport: (Array<String>) -> Unit,
     onExport: (String) -> Unit,
     onImportBackup: (Array<String>) -> Unit,
     onExportBackup: (String) -> Unit,
     onPermission: (String) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    var appUsageDaysInput by rememberSaveable(state.appUsageDays) { mutableStateOf(state.appUsageDays.toString()) }
+    val parsedUsageDays = appUsageDaysInput.toIntOrNull()
+    var openRouterApiKeyInput by rememberSaveable(state.openRouterApiKey) { mutableStateOf(state.openRouterApiKey) }
+    var openRouterModelInput by rememberSaveable(state.openRouterModel) {
+        mutableStateOf(
+            if (state.openRouterModel.isBlank()) "inclusionai/ling-2.6-flash:free" else state.openRouterModel
+        )
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
         Button(onClick = { onImport(arrayOf("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) }) { Text("Импорт Excel") }
         Button(onClick = { onExport("моя-игра-в-жизнь-${LocalDate.now()}.xlsx") }) { Text("Экспорт Excel") }
         Button(onClick = { onExportBackup("my-life-game-backup-${LocalDate.now()}.zip") }) { Text("Экспорт бэкапа БД") }
@@ -2343,5 +3132,33 @@ private fun ToolsScreen(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Button(onClick = { onPermission(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Разрешить уведомления") }
         }
+        Spacer(Modifier.height(4.dp))
+        Text("Дней использования приложения: ${state.appUsageDays}", color = Color(0xFFD0D0D0))
+        OutlinedTextField(
+            value = appUsageDaysInput,
+            onValueChange = { appUsageDaysInput = it.filter(Char::isDigit) },
+            label = { Text("Установить дни использования") },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Button(
+            enabled = parsedUsageDays != null,
+            onClick = { vm.setAppUsageDays(parsedUsageDays ?: 0) }
+        ) { Text("Применить дни использования") }
+        Spacer(Modifier.height(6.dp))
+        Text("OpenRouter", color = Color.White, style = MaterialTheme.typography.titleMedium)
+        OutlinedTextField(
+            value = openRouterApiKeyInput,
+            onValueChange = { openRouterApiKeyInput = it.trim() },
+            label = { Text("API key OpenRouter") },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Button(onClick = { vm.saveOpenRouterApiKey(openRouterApiKeyInput) }) { Text("Сохранить API key") }
+        OutlinedTextField(
+            value = openRouterModelInput,
+            onValueChange = { openRouterModelInput = it },
+            label = { Text("Модель OpenRouter") },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Button(onClick = { vm.saveOpenRouterModel(openRouterModelInput) }) { Text("Сохранить модель") }
     }
 }

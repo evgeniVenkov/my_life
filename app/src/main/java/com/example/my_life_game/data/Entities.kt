@@ -134,6 +134,7 @@ data class TraitEntity(
 data class MonthlyPaymentEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
+    val categoryName: String = "",
     val amount: Double,
     val dayOfMonth: Int,
     val note: String = ""
