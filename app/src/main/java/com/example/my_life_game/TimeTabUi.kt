@@ -21,6 +21,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,6 +39,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.my_life_game.data.TimeEntryEntity
 import java.time.LocalDate
@@ -46,6 +48,14 @@ import kotlin.math.roundToInt
 
 private enum class TimeDayFilter { TODAY, YESTERDAY }
 private enum class AnalyticsPeriodTab { DAY, WEEK, MONTH, CUSTOM }
+private enum class TimeActivityCategory { USEFUL, USELESS, HARMFUL }
+
+private data class AnalyticsActivityRow(
+    val activity: String,
+    val totalMinutes: Int,
+    val categoryTag: String,
+    val isLiked: Boolean
+)
 
 private data class SleepAwakeStats(
     val daysWithData: Int,
@@ -74,6 +84,7 @@ fun TimeScreen(state: UiState, vm: LifeGameViewModel) {
     val yesterday = remember(today) { today.minusDays(1) }
     var filter by rememberSaveable { mutableStateOf(TimeDayFilter.TODAY) }
     var showDailyFillDialog by rememberSaveable { mutableStateOf(false) }
+    var showAnalytics by rememberSaveable { mutableStateOf(false) }
     var analyticsTab by rememberSaveable { mutableStateOf(AnalyticsPeriodTab.DAY) }
     var analyticsMenuExpanded by rememberSaveable { mutableStateOf(false) }
     var customFromDate by rememberSaveable { mutableStateOf(today.minusDays(6)) }
@@ -137,15 +148,47 @@ fun TimeScreen(state: UiState, vm: LifeGameViewModel) {
             !date.isBefore(analyticsStart) && !date.isAfter(analyticsEnd)
         }
     }
-    val analyticsTotalsByActivity = remember(entriesInRange) {
+    val analyticsRows = remember(entriesInRange) {
         entriesInRange
             .groupBy { it.activity.trim() }
-            .mapValues { (_, rows) -> rows.sumOf { it.endMinute - it.startMinute } }
-            .toList()
-            .sortedByDescending { it.second }
+            .map { (activity, rows) ->
+                val latest = rows.maxByOrNull { it.createdAtMillis } ?: rows.first()
+                AnalyticsActivityRow(
+                    activity = activity,
+                    totalMinutes = rows.sumOf { it.endMinute - it.startMinute },
+                    categoryTag = latest.categoryTag,
+                    isLiked = latest.isLiked
+                )
+            }
+            .sortedByDescending { it.totalMinutes }
     }
     val analyticsTotalLoggedMinutes = remember(entriesInRange) { entriesInRange.sumOf { it.endMinute - it.startMinute } }
-    val topActivity = analyticsTotalsByActivity.firstOrNull()
+    val usefulMinutes = remember(entriesInRange) {
+        entriesInRange
+            .filter { it.categoryTag.equals(TimeActivityCategory.USEFUL.name, ignoreCase = true) }
+            .sumOf { it.endMinute - it.startMinute }
+    }
+    val uselessMinutes = remember(entriesInRange) {
+        entriesInRange
+            .filter { it.categoryTag.equals(TimeActivityCategory.USELESS.name, ignoreCase = true) }
+            .sumOf { it.endMinute - it.startMinute }
+    }
+    val harmfulMinutes = remember(entriesInRange) {
+        entriesInRange
+            .filter { it.categoryTag.equals(TimeActivityCategory.HARMFUL.name, ignoreCase = true) }
+            .sumOf { it.endMinute - it.startMinute }
+    }
+    val likedMinutes = remember(entriesInRange) {
+        entriesInRange
+            .filter { it.isLiked }
+            .sumOf { it.endMinute - it.startMinute }
+    }
+    val notLikedMinutes = remember(entriesInRange) {
+        entriesInRange
+            .filter { !it.isLiked }
+            .sumOf { it.endMinute - it.startMinute }
+    }
+    val topActivity = analyticsRows.firstOrNull()
     val sleepAwakeStats = remember(state.timeDayInfo, analyticsStart, analyticsEnd) {
         val infoByDate = state.timeDayInfo.associateBy { it.date }
         var currentDate = analyticsStart
@@ -243,6 +286,16 @@ fun TimeScreen(state: UiState, vm: LifeGameViewModel) {
         item {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A)), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { showAnalytics = !showAnalytics }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (showAnalytics) "Скрыть аналитику" else "Открыть аналитику")
+                    }
+                }
+            }
+        }
+
+        if (showAnalytics) item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A)), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Аналитика", color = Color.White, fontWeight = FontWeight.SemiBold)
                     Box(modifier = Modifier.fillMaxWidth()) {
                         Button(onClick = { analyticsMenuExpanded = true }, modifier = Modifier.fillMaxWidth()) {
@@ -291,7 +344,36 @@ fun TimeScreen(state: UiState, vm: LifeGameViewModel) {
                         else "Период: ${analyticsStart} - ${analyticsEnd} ($analyticsDays дн.)",
                         color = Color(0xFFD0D0D0)
                     )
-                    Text("Заполнено времени: ${formatDuration(analyticsTotalLoggedMinutes)}", color = Color(0xFFD0D0D0))
+                    StatLine(
+                        label = "Заполнено времени",
+                        value = formatDuration(analyticsTotalLoggedMinutes),
+                        accent = Color(0xFFB9D8FF)
+                    )
+                    StatLine(
+                        label = "Полезное",
+                        value = formatDuration(usefulMinutes),
+                        accent = Color(0xFF7EE787)
+                    )
+                    StatLine(
+                        label = "Бесполезное",
+                        value = formatDuration(uselessMinutes),
+                        accent = Color(0xFFFFC857)
+                    )
+                    StatLine(
+                        label = "Вредное",
+                        value = formatDuration(harmfulMinutes),
+                        accent = Color(0xFFFF8A65)
+                    )
+                    StatLine(
+                        label = "Нравится",
+                        value = formatDuration(likedMinutes),
+                        accent = Color(0xFF4DD0E1)
+                    )
+                    StatLine(
+                        label = "Не нравится",
+                        value = formatDuration(notLikedMinutes),
+                        accent = Color(0xFFB39DDB)
+                    )
                     Text(
                         "Сон: ${formatDuration(sleepAwakeStats.sleepTotalMinutes)} (среднее ${formatDuration(sleepAwakeStats.avgSleepMinutes)}/сут)",
                         color = Color(0xFFD0D0D0)
@@ -301,30 +383,72 @@ fun TimeScreen(state: UiState, vm: LifeGameViewModel) {
                         color = Color(0xFFD0D0D0)
                     )
                     Text(
-                        "Главная активность: ${topActivity?.first ?: "нет"}${topActivity?.let { " (${formatDuration(it.second)})" } ?: ""}",
+                        "Главная активность: ${topActivity?.activity ?: "нет"}${topActivity?.let { " (${formatDuration(it.totalMinutes)})" } ?: ""}",
                         color = Color(0xFFD0D0D0)
                     )
 
-                    ActivityDonutChart(data = analyticsTotalsByActivity.take(6), modifier = Modifier.align(Alignment.CenterHorizontally))
+                    ActivityDonutChart(
+                        data = analyticsRows.take(6).map { it.activity to it.totalMinutes },
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    )
 
-                    if (analyticsTotalsByActivity.isEmpty()) {
+                    if (analyticsRows.isEmpty()) {
                         Text("Нет данных для диаграммы", color = Color(0xFFBDBDBD))
                     } else {
-                        val topActivities = analyticsTotalsByActivity.take(6)
-                        val totalTopMinutes = topActivities.sumOf { it.second }.coerceAtLeast(1)
-                        topActivities.forEachIndexed { index, (activity, totalMinutes) ->
-                            val percent = ((totalMinutes * 100.0) / totalTopMinutes).toInt()
-                            val hours = (totalMinutes / 60f * 10f).roundToInt() / 10f
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                        val topActivities = analyticsRows.take(6)
+                        val totalTopMinutes = topActivities.sumOf { it.totalMinutes }.coerceAtLeast(1)
+                        topActivities.forEachIndexed { index, row ->
+                            val percent = ((row.totalMinutes * 100.0) / totalTopMinutes).toInt()
+                            val hours = (row.totalMinutes / 60f * 10f).roundToInt() / 10f
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF101010))
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Box(modifier = Modifier.size(10.dp).background(donutColors[index % donutColors.size]))
-                                    Text(activity, color = Color(0xFFD0D0D0))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(modifier = Modifier.size(10.dp).background(donutColors[index % donutColors.size]))
+                                        Text(
+                                            row.activity,
+                                            color = Color(0xFFD0D0D0),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text("$percent% ($hours ч)", color = Color(0xFFB9D8FF))
                                 }
-                                Text("$percent% ($hours ч)", color = Color(0xFFB9D8FF))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CategoryPicker(
+                                        selected = timeCategoryFromTag(row.categoryTag),
+                                        onSelect = { vm.updateTimeActivityMeta(row.activity, it.name, row.isLiked) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Нравится", color = Color(0xFFD0D0D0))
+                                        Switch(
+                                            checked = row.isLiked,
+                                            onCheckedChange = { vm.updateTimeActivityMeta(row.activity, row.categoryTag, it) }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -507,6 +631,69 @@ private fun ToggleOption(
     ) {
         Text(text)
     }
+}
+
+@Composable
+private fun CategoryPicker(
+    selected: TimeActivityCategory,
+    onSelect: (TimeActivityCategory) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Box(modifier = modifier.fillMaxWidth()) {
+        Button(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("Категория: ${timeCategoryLabel(selected.name)}")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            TimeActivityCategory.entries.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(timeCategoryLabel(option.name)) },
+                    onClick = {
+                        onSelect(option)
+                        expanded = false
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatLine(
+    label: String,
+    value: String,
+    accent: Color
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF101010))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(modifier = Modifier.size(10.dp).background(accent))
+            Text(label, color = Color(0xFFD0D0D0))
+        }
+        Text(value, color = accent)
+    }
+}
+
+private fun timeCategoryLabel(tag: String): String = when (tag.uppercase()) {
+    TimeActivityCategory.USELESS.name -> "Бесполезное"
+    TimeActivityCategory.HARMFUL.name -> "Вредное"
+    else -> "Полезное"
+}
+
+private fun timeCategoryFromTag(tag: String): TimeActivityCategory = when (tag.uppercase()) {
+    TimeActivityCategory.USELESS.name -> TimeActivityCategory.USELESS
+    TimeActivityCategory.HARMFUL.name -> TimeActivityCategory.HARMFUL
+    else -> TimeActivityCategory.USEFUL
 }
 
 @Composable

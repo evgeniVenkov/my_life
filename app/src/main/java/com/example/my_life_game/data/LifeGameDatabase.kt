@@ -39,7 +39,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MeAchievedItemEntity::class,
         MeFutureLetterEntity::class
     ],
-    version = 19,
+    version = 20,
     exportSchema = false
 )
 abstract class LifeGameDatabase : RoomDatabase() {
@@ -277,6 +277,12 @@ abstract class LifeGameDatabase : RoomDatabase() {
                 db.execSQL("UPDATE `monthly_payments` SET `categoryName` = TRIM(`title`) WHERE TRIM(`categoryName`) = ''")
             }
         }
+        private val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `time_entries` ADD COLUMN `categoryTag` TEXT NOT NULL DEFAULT 'USEFUL'")
+                db.execSQL("ALTER TABLE `time_entries` ADD COLUMN `isLiked` INTEGER NOT NULL DEFAULT 1")
+            }
+        }
 
         @Volatile
         private var INSTANCE: LifeGameDatabase? = null
@@ -311,7 +317,8 @@ abstract class LifeGameDatabase : RoomDatabase() {
                     MIGRATION_15_16,
                     MIGRATION_16_17,
                     MIGRATION_17_18,
-                    MIGRATION_18_19
+                    MIGRATION_18_19,
+                    MIGRATION_19_20
                 )
                     .fallbackToDestructiveMigration()
                     .build()

@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -184,6 +185,9 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         const val HABIT_DAILY = "DAILY"
         const val HABIT_WEEKLY = "WEEKLY"
         const val HABIT_INTERVAL = "INTERVAL"
+        const val TIME_CATEGORY_USEFUL = "USEFUL"
+        const val TIME_CATEGORY_USELESS = "USELESS"
+        const val TIME_CATEGORY_HARMFUL = "HARMFUL"
         const val GOAL_SECTION_SMALL = "Мелкие"
         const val GOAL_SECTION_MONTH = "На месяц"
         const val GOAL_SECTION_GLOBAL = "Глобальные"
@@ -202,6 +206,7 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         private const val DEFAULT_OPENROUTER_API_KEY = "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"
         private const val DEFAULT_OPENROUTER_MODEL = "inclusionai/ling-2.6-flash:free"
         private val APP_USAGE_ACHIEVEMENT_MILESTONES = listOf(100, 500, 1000)
+        private const val DEFERRED_STARTUP_SYNC_DELAY_MS = 1200L
     }
 
     private val insecureTrustManager = object : X509TrustManager {
@@ -426,6 +431,10 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
             syncCategoriesFromRows()
             loadAiSettings()
             syncAppUsageDays()
+        }
+        launchIO {
+            // Let the first screen render first, then run non-critical syncs.
+            delay(DEFERRED_STARTUP_SYNC_DELAY_MS)
             syncTrackedAchievements()
             syncAppUsageMilestoneAchievements()
         }
@@ -603,7 +612,9 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         date: String,
         startMinute: Int,
         endMinute: Int,
-        activity: String
+        activity: String,
+        categoryTag: String = TIME_CATEGORY_USEFUL,
+        isLiked: Boolean = true
     ) = launchIO {
         val normalizedActivity = activity.trim()
         if (normalizedActivity.isBlank()) return@launchIO
@@ -623,7 +634,9 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
                 date = date,
                 startMinute = normalizedStart,
                 endMinute = normalizedEnd,
-                activity = normalizedActivity
+                activity = normalizedActivity,
+                categoryTag = normalizeTimeCategory(categoryTag),
+                isLiked = isLiked
             )
         )
         refreshDailyTimePromptForToday()
@@ -639,7 +652,9 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
         date: String,
         startMinute: Int,
         endMinute: Int,
-        activity: String
+        activity: String,
+        categoryTag: String = TIME_CATEGORY_USEFUL,
+        isLiked: Boolean = true
     ) = launchIO {
         val normalizedActivity = activity.trim()
         if (normalizedActivity.isBlank()) {
@@ -663,10 +678,30 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
                 date = date,
                 startMinute = normalizedStart,
                 endMinute = normalizedEnd,
-                activity = normalizedActivity
+                activity = normalizedActivity,
+                categoryTag = normalizeTimeCategory(categoryTag),
+                isLiked = isLiked
             )
         )
         refreshDailyTimePromptForToday()
+    }
+
+    fun updateTimeActivityMeta(
+        activity: String,
+        categoryTag: String,
+        isLiked: Boolean
+    ) = launchIO {
+        val normalizedActivity = activity.trim()
+        if (normalizedActivity.isBlank()) return@launchIO
+        val normalizedCategory = normalizeTimeCategory(categoryTag)
+        dao.getTimeEntriesByActivity(normalizedActivity).forEach { entry ->
+            dao.upsertTimeEntry(
+                entry.copy(
+                    categoryTag = normalizedCategory,
+                    isLiked = isLiked
+                )
+            )
+        }
     }
 
     fun saveWakeUpTime(date: String, wakeUpMinute: Int) = launchIO {
@@ -754,7 +789,9 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
                 date = yesterdayKey,
                 startMinute = normalizedStart,
                 endMinute = normalizedEnd,
-                activity = normalizedActivity
+                activity = normalizedActivity,
+                categoryTag = TIME_CATEGORY_USEFUL,
+                isLiked = true
             )
             dao.upsertTimeEntry(row)
             existingEntries += row
@@ -1737,6 +1774,14 @@ class LifeGameViewModel(application: Application) : AndroidViewModel(application
             ACHIEVEMENT_FRAME_SILVER -> ACHIEVEMENT_FRAME_SILVER
             ACHIEVEMENT_FRAME_GOLD -> ACHIEVEMENT_FRAME_GOLD
             else -> ACHIEVEMENT_FRAME_BRONZE
+        }
+    }
+
+    private fun normalizeTimeCategory(raw: String): String {
+        return when (raw.trim().uppercase(Locale.ROOT)) {
+            TIME_CATEGORY_USELESS -> TIME_CATEGORY_USELESS
+            TIME_CATEGORY_HARMFUL -> TIME_CATEGORY_HARMFUL
+            else -> TIME_CATEGORY_USEFUL
         }
     }
 

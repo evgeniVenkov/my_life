@@ -118,6 +118,7 @@ private enum class FinanceSubScreen {
     DEBTS,
     CALENDAR,
     ANALYTICS,
+    ANALYTICS_CATEGORIES,
     PROJECTS
 }
 
@@ -304,6 +305,12 @@ fun LifeGameApp(viewModel: LifeGameViewModel) {
                         FinanceSubScreen.ANALYTICS -> FinanceAnalyticsScreen(
                             state = state,
                             vm = viewModel,
+                            onOpenCategoryTotals = { financeSubScreen = FinanceSubScreen.ANALYTICS_CATEGORIES },
+                            onBackToFinance = { financeSubScreen = FinanceSubScreen.MAIN }
+                        )
+                        FinanceSubScreen.ANALYTICS_CATEGORIES -> FinanceCategoryTotalsScreen(
+                            state = state,
+                            vm = viewModel,
                             onBackToFinance = { financeSubScreen = FinanceSubScreen.MAIN }
                         )
                         FinanceSubScreen.PROJECTS -> FinanceProjectsScreen(
@@ -483,6 +490,7 @@ private fun financeScreenSubtitle(screen: FinanceSubScreen): String = when (scre
     FinanceSubScreen.DEBTS -> "Долги, кредиты и обязательства"
     FinanceSubScreen.CALENDAR -> "Календарь регулярных платежей"
     FinanceSubScreen.ANALYTICS -> "Аналитика движения денег"
+    FinanceSubScreen.ANALYTICS_CATEGORIES -> "Доходы и расходы по категориям"
     FinanceSubScreen.PROJECTS -> "Доходы и расходы по проектам"
 }
 
@@ -1114,9 +1122,16 @@ private fun FinanceHistoryScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FinanceAnalyticsScreen(state: UiState, vm: LifeGameViewModel, onBackToFinance: () -> Unit) {
+private fun FinanceAnalyticsScreen(
+    state: UiState,
+    vm: LifeGameViewModel,
+    onOpenCategoryTotals: () -> Unit,
+    onBackToFinance: () -> Unit
+) {
     var period by rememberSaveable { mutableStateOf(AnalyticsPeriod.LAST_6) }
+    var periodExpanded by remember { mutableStateOf(false) }
     val selectedMonthId = state.currentMonthId
     val selectedIndex = state.months.indexOfFirst { it.id == selectedMonthId }.takeIf { it >= 0 } ?: (state.months.size - 1)
     val allUntilCurrent = if (selectedIndex >= 0) state.months.take(selectedIndex + 1) else emptyList()
@@ -1151,17 +1166,34 @@ private fun FinanceAnalyticsScreen(state: UiState, vm: LifeGameViewModel, onBack
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Button(onClick = onBackToFinance) { Text("Назад в финансы") } }
+        item { Button(onClick = onOpenCategoryTotals) { Text("Доходы и расходы по категориям") } }
         item { MonthSelector(state.months, state.currentMonthId, vm::selectMonth) }
         item {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Период", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ExposedDropdownMenuBox(
+                        expanded = periodExpanded,
+                        onExpandedChange = { periodExpanded = it }
+                    ) {
+                        OutlinedTextField(
+                            value = period.title,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Выберите период") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = periodExpanded) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(expanded = periodExpanded, onDismissRequest = { periodExpanded = false }) {
                         AnalyticsPeriod.entries.forEach { option ->
-                            Button(
-                                onClick = { period = option },
-                                modifier = Modifier.weight(1f)
-                            ) { Text(option.title) }
+                                DropdownMenuItem(
+                                    text = { Text(option.title) },
+                                    onClick = {
+                                        period = option
+                                        periodExpanded = false
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -1172,6 +1204,90 @@ private fun FinanceAnalyticsScreen(state: UiState, vm: LifeGameViewModel, onBack
         item { AnalyticsChartCard("Денег в наличии", cashPoints, Color(0xFF57C7FF)) }
         item { AnalyticsChartCard("Накопления", savingsPoints, Color(0xFF9AE6A7)) }
         item { AnalyticsChartCard("Долги", debtPoints, Color(0xFFFF9B9B)) }
+    }
+}
+
+private data class CategoryTotalRow(
+    val category: String,
+    val amount: Double
+)
+
+@Composable
+private fun FinanceCategoryTotalsScreen(state: UiState, vm: LifeGameViewModel, onBackToFinance: () -> Unit) {
+    val expenseTotals = remember(state.expenses) {
+        state.expenses
+            .groupBy { it.category.trim().ifBlank { "(без категории)" } }
+            .map { (category, rows) -> CategoryTotalRow(category = category, amount = rows.sumOf { it.amount }) }
+            .sortedByDescending { it.amount }
+    }
+    val incomeTotals = remember(state.incomes) {
+        state.incomes
+            .groupBy { it.name.trim().ifBlank { "(без категории)" } }
+            .map { (category, rows) -> CategoryTotalRow(category = category, amount = rows.sumOf { it.amount }) }
+            .sortedByDescending { it.amount }
+    }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { MonthSelector(state.months, state.currentMonthId, vm::selectMonth) }
+        item { Button(onClick = onBackToFinance) { Text("Назад в финансы") } }
+        item { CategoryTotalsTable(title = "Расходы по категориям", rows = expenseTotals, amountColor = Color(0xFFE04B4B)) }
+        item { CategoryTotalsTable(title = "Доходы по категориям", rows = incomeTotals, amountColor = Color(0xFF4CD964)) }
+    }
+}
+
+@Composable
+private fun CategoryTotalsTable(title: String, rows: List<CategoryTotalRow>, amountColor: Color) {
+    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A1A))) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, color = Color.White, style = MaterialTheme.typography.titleMedium)
+            CategoryTotalsTableHeader()
+            if (rows.isEmpty()) {
+                Text("Нет данных", color = Color(0xFFBDBDBD))
+            } else {
+                rows.forEachIndexed { index, row ->
+                    CategoryTotalsTableRow(row = row, index = index, amountColor = amountColor)
+                }
+                Text(
+                    "Итого: %.2f ₽".format(rows.sumOf { it.amount }),
+                    color = amountColor,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryTotalsTableHeader() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text("Категория", color = Color(0xFFC8D8EA), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Text("Общая сумма", color = Color(0xFFC8D8EA), fontWeight = FontWeight.SemiBold, modifier = Modifier.width(128.dp))
+    }
+}
+
+@Composable
+private fun CategoryTotalsTableRow(row: CategoryTotalRow, index: Int, amountColor: Color) {
+    val bg = if (index % 2 == 0) Color(0xFF151D26) else Color(0xFF111922)
+    Card(colors = CardDefaults.cardColors(containerColor = bg)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(row.category, color = Color.White, modifier = Modifier.weight(1f))
+            Text(
+                "%.2f ₽".format(row.amount),
+                color = amountColor,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.width(128.dp)
+            )
+        }
     }
 }
 

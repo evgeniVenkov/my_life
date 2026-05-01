@@ -377,6 +377,9 @@ interface LifeGameDao {
     @Query("SELECT * FROM time_entries WHERE date = :date ORDER BY startMinute ASC, endMinute ASC, id ASC")
     suspend fun getTimeEntriesByDate(date: String): List<TimeEntryEntity>
 
+    @Query("SELECT * FROM time_entries WHERE LOWER(TRIM(activity)) = LOWER(TRIM(:activity))")
+    suspend fun getTimeEntriesByActivity(activity: String): List<TimeEntryEntity>
+
     @Query("SELECT * FROM time_day_info WHERE date = :date LIMIT 1")
     suspend fun getTimeDayInfo(date: String): TimeDayInfoEntity?
 

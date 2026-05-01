@@ -218,6 +218,8 @@ data class TimeEntryEntity(
     val startMinute: Int,
     val endMinute: Int,
     val activity: String,
+    val categoryTag: String = "USEFUL",
+    val isLiked: Boolean = true,
     val createdAtMillis: Long = System.currentTimeMillis()
 )
 
